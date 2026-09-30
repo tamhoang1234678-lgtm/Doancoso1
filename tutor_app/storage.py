@@ -1,0 +1,329 @@
+"""Local SQLite storage for the tutoring-class desktop app."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+
+TEMPLATE_FILENAME = "lop_hoc_nho_mau.sqlite3"
+
+
+def database_template_path() -> Path:
+    """Locate the read-only database template in source and frozen builds."""
+    if hasattr(sys, "_MEIPASS"):
+        root = Path(sys._MEIPASS)
+    elif getattr(sys, "frozen", False) or "__compiled__" in globals():
+        root = Path(sys.executable).resolve().parent
+    else:
+        root = Path(__file__).resolve().parents[1]
+    return root / "assets" / TEMPLATE_FILENAME
+
+
+def create_user_database_copy(path: str | Path, template: str | Path | None = None) -> Path:
+    """Copy the starter database once, leaving any existing user database intact."""
+    destination = Path(path)
+    if destination.exists():
+        return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    template_path = Path(template) if template else database_template_path()
+    if template_path.exists():
+        shutil.copy2(template_path, destination)
+    return destination
+
+
+def default_database_path() -> Path:
+    """Return a per-user writable database location."""
+    override = os.environ.get("LOPHOCNHO_DB_PATH")
+    if override:
+        path = Path(override)
+        return create_user_database_copy(path)
+    root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "LopHocNho"
+    root.mkdir(parents=True, exist_ok=True)
+    return create_user_database_copy(root / "lop_hoc_nho.sqlite3")
+
+
+class Storage:
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else default_database_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.initialize()
+
+    def connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    @contextmanager
+    def session(self):
+        """Open a transaction and always release its file handle."""
+        db = self.connect()
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def initialize(self) -> None:
+        with self.session() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS students (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    phone TEXT NOT NULL DEFAULT '',
+                    guardian TEXT NOT NULL DEFAULT '',
+                    subject_note TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS classes (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    grade TEXT NOT NULL DEFAULT '',
+                    teacher TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    schedule TEXT NOT NULL DEFAULT '',
+                    monthly_fee INTEGER NOT NULL DEFAULT 0,
+                    active INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE TABLE IF NOT EXISTS enrollments (
+                    id INTEGER PRIMARY KEY,
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+                    started_on TEXT NOT NULL DEFAULT (date('now')),
+                    UNIQUE(student_id, class_id)
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id INTEGER PRIMARY KEY,
+                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+                    session_date TEXT NOT NULL,
+                    UNIQUE(class_id, session_date)
+                );
+                CREATE TABLE IF NOT EXISTS attendance (
+                    id INTEGER PRIMARY KEY,
+                    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL DEFAULT 'present',
+                    note TEXT NOT NULL DEFAULT '',
+                    UNIQUE(session_id, student_id)
+                );
+                CREATE TABLE IF NOT EXISTS tuition_charges (
+                    id INTEGER PRIMARY KEY,
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+                    month TEXT NOT NULL,
+                    amount INTEGER NOT NULL,
+                    paid INTEGER NOT NULL DEFAULT 0,
+                    UNIQUE(student_id, class_id, month)
+                );
+                CREATE TABLE IF NOT EXISTS payments (
+                    id INTEGER PRIMARY KEY,
+                    charge_id INTEGER NOT NULL REFERENCES tuition_charges(id) ON DELETE CASCADE,
+                    amount INTEGER NOT NULL,
+                    paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+
+    # Student records
+    def students(self, search: str = "", active_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM students WHERE (name LIKE ? OR phone LIKE ? OR guardian LIKE ?)"
+        term = f"%{search.strip()}%"
+        params: list[Any] = [term, term, term]
+        if active_only:
+            sql += " AND active = 1"
+        sql += " ORDER BY active DESC, name COLLATE NOCASE"
+        with self.session() as db:
+            return [dict(row) for row in db.execute(sql, params)]
+
+    def add_student(self, name: str, phone: str = "", guardian: str = "", subject_note: str = "", notes: str = "") -> int:
+        if not name.strip():
+            raise ValueError("Tên học sinh không được để trống.")
+        with self.session() as db:
+            cur = db.execute(
+                "INSERT INTO students(name, phone, guardian, subject_note, notes) VALUES (?, ?, ?, ?, ?)",
+                (name.strip(), phone.strip(), guardian.strip(), subject_note.strip(), notes.strip()),
+            )
+            return int(cur.lastrowid)
+
+    def update_student(self, student_id: int, **fields: Any) -> None:
+        allowed = {"name", "phone", "guardian", "subject_note", "notes", "active"}
+        values = {key: value for key, value in fields.items() if key in allowed}
+        if not values:
+            return
+        if "name" in values and not str(values["name"]).strip():
+            raise ValueError("Tên học sinh không được để trống.")
+        columns = ", ".join(f"{key} = ?" for key in values)
+        with self.session() as db:
+            db.execute(f"UPDATE students SET {columns} WHERE id = ?", (*values.values(), student_id))
+
+    def delete_student(self, student_id: int) -> None:
+        with self.session() as db:
+            db.execute("DELETE FROM students WHERE id = ?", (student_id,))
+
+    # Classes and enrollment
+    def classes(self, active_only: bool = False) -> list[dict[str, Any]]:
+        sql = """SELECT c.*, COUNT(e.student_id) AS student_count
+                 FROM classes c LEFT JOIN enrollments e ON e.class_id = c.id"""
+        if active_only:
+            sql += " WHERE c.active = 1"
+        sql += " GROUP BY c.id ORDER BY c.active DESC, c.name COLLATE NOCASE"
+        with self.session() as db:
+            return [dict(row) for row in db.execute(sql)]
+
+    def add_class(self, name: str, subject: str, grade: str = "", teacher: str = "", location: str = "", schedule: str = "", monthly_fee: int = 0) -> int:
+        if not name.strip() or not subject.strip():
+            raise ValueError("Tên lớp và môn học không được để trống.")
+        if monthly_fee < 0:
+            raise ValueError("Học phí không được âm.")
+        with self.session() as db:
+            cur = db.execute(
+                "INSERT INTO classes(name, subject, grade, teacher, location, schedule, monthly_fee) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name.strip(), subject.strip(), grade.strip(), teacher.strip(), location.strip(), schedule.strip(), monthly_fee),
+            )
+            return int(cur.lastrowid)
+
+    def update_class(self, class_id: int, **fields: Any) -> None:
+        allowed = {"name", "subject", "grade", "teacher", "location", "schedule", "monthly_fee", "active"}
+        values = {key: value for key, value in fields.items() if key in allowed}
+        if "monthly_fee" in values and values["monthly_fee"] < 0:
+            raise ValueError("Học phí không được âm.")
+        if values:
+            columns = ", ".join(f"{key} = ?" for key in values)
+            with self.session() as db:
+                db.execute(f"UPDATE classes SET {columns} WHERE id = ?", (*values.values(), class_id))
+
+    def delete_class(self, class_id: int) -> None:
+        with self.session() as db:
+            db.execute("DELETE FROM classes WHERE id = ?", (class_id,))
+
+    def enrollment_students(self, class_id: int) -> list[dict[str, Any]]:
+        with self.session() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT s.* FROM students s JOIN enrollments e ON e.student_id = s.id
+                   WHERE e.class_id = ? ORDER BY s.name COLLATE NOCASE""", (class_id,)
+            )]
+
+    def available_students(self, class_id: int) -> list[dict[str, Any]]:
+        with self.session() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT s.* FROM students s WHERE s.active = 1 AND NOT EXISTS
+                   (SELECT 1 FROM enrollments e WHERE e.student_id = s.id AND e.class_id = ?)
+                   ORDER BY s.name COLLATE NOCASE""", (class_id,)
+            )]
+
+    def enroll_student(self, student_id: int, class_id: int) -> None:
+        with self.session() as db:
+            db.execute("INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)", (student_id, class_id))
+
+    def remove_enrollment(self, student_id: int, class_id: int) -> None:
+        with self.session() as db:
+            db.execute("DELETE FROM enrollments WHERE student_id = ? AND class_id = ?", (student_id, class_id))
+
+    # Attendance
+    def attendance_roster(self, class_id: int, session_date: str) -> list[dict[str, Any]]:
+        with self.session() as db:
+            db.execute("INSERT OR IGNORE INTO sessions(class_id, session_date) VALUES (?, ?)", (class_id, session_date))
+            session_id = db.execute("SELECT id FROM sessions WHERE class_id = ? AND session_date = ?", (class_id, session_date)).fetchone()["id"]
+            db.execute(
+                """INSERT OR IGNORE INTO attendance(session_id, student_id)
+                   SELECT ?, e.student_id FROM enrollments e JOIN students s ON s.id=e.student_id
+                   WHERE e.class_id = ? AND s.active = 1""", (session_id, class_id)
+            )
+            return [dict(row) for row in db.execute(
+                """SELECT a.student_id, s.name, s.phone, a.status, a.note FROM attendance a
+                   JOIN students s ON s.id = a.student_id WHERE a.session_id = ? ORDER BY s.name COLLATE NOCASE""", (session_id,)
+            )]
+
+    def save_attendance(self, class_id: int, session_date: str, records: list[dict[str, Any]]) -> None:
+        allowed = {"present", "absent", "excused"}
+        with self.session() as db:
+            db.execute("INSERT OR IGNORE INTO sessions(class_id, session_date) VALUES (?, ?)", (class_id, session_date))
+            session_id = db.execute("SELECT id FROM sessions WHERE class_id = ? AND session_date = ?", (class_id, session_date)).fetchone()["id"]
+            for record in records:
+                if record["status"] not in allowed:
+                    raise ValueError("Trạng thái điểm danh không hợp lệ.")
+                db.execute(
+                    """INSERT INTO attendance(session_id, student_id, status, note) VALUES (?, ?, ?, ?)
+                       ON CONFLICT(session_id, student_id) DO UPDATE SET status=excluded.status, note=excluded.note""",
+                    (session_id, record["student_id"], record["status"], record.get("note", "")),
+                )
+
+    # Tuition
+    def ensure_month_charges(self, month: str) -> None:
+        with self.session() as db:
+            db.execute(
+                """INSERT OR IGNORE INTO tuition_charges(student_id, class_id, month, amount)
+                   SELECT e.student_id, c.id, ?, c.monthly_fee FROM enrollments e
+                   JOIN classes c ON c.id = e.class_id JOIN students s ON s.id=e.student_id
+                   WHERE c.active = 1 AND s.active = 1""", (month,)
+            )
+
+    def tuition_rows(self, month: str) -> list[dict[str, Any]]:
+        self.ensure_month_charges(month)
+        with self.session() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT tc.*, s.name AS student_name, c.name AS class_name,
+                   MAX(tc.amount - tc.paid, 0) AS remaining
+                   FROM tuition_charges tc JOIN students s ON s.id = tc.student_id
+                   JOIN classes c ON c.id = tc.class_id WHERE tc.month = ?
+                   ORDER BY remaining DESC, s.name COLLATE NOCASE""", (month,)
+            )]
+
+    def record_payment(self, charge_id: int, amount: int, note: str = "") -> None:
+        if amount <= 0:
+            raise ValueError("Số tiền thu phải lớn hơn 0.")
+        with self.session() as db:
+            charge = db.execute("SELECT amount, paid FROM tuition_charges WHERE id = ?", (charge_id,)).fetchone()
+            if charge is None:
+                raise ValueError("Không tìm thấy khoản học phí.")
+            remaining = int(charge["amount"]) - int(charge["paid"])
+            if amount > remaining:
+                raise ValueError("Số tiền thu vượt quá khoản còn thiếu.")
+            db.execute("INSERT INTO payments(charge_id, amount, note) VALUES (?, ?, ?)", (charge_id, amount, note.strip()))
+            db.execute("UPDATE tuition_charges SET paid = paid + ? WHERE id = ?", (amount, charge_id))
+
+    def overview(self, month: str, today: str) -> dict[str, Any]:
+        self.ensure_month_charges(month)
+        with self.session() as db:
+            stats = db.execute(
+                """SELECT (SELECT COUNT(*) FROM students WHERE active=1) AS student_count,
+                   (SELECT COUNT(*) FROM classes WHERE active=1) AS class_count,
+                   COALESCE((SELECT SUM(paid) FROM tuition_charges WHERE month=?), 0) AS collected,
+                   COALESCE((SELECT SUM(MAX(amount-paid, 0)) FROM tuition_charges WHERE month=?), 0) AS outstanding""",
+                (month, month),
+            ).fetchone()
+            classes_today = [dict(row) for row in db.execute(
+                """SELECT c.id, c.name, c.subject, c.location, c.schedule, COUNT(e.student_id) AS student_count
+                   FROM classes c LEFT JOIN enrollments e ON e.class_id=c.id
+                   WHERE c.active=1 AND c.schedule LIKE ? GROUP BY c.id ORDER BY c.schedule, c.name""",
+                (f"%{today}%",),
+            )]
+            return {**dict(stats), "classes_today": classes_today}
+
+    def backup_to(self, destination: str | Path) -> Path:
+        """Create a consistent copy of the current local database."""
+        destination = Path(destination)
+        if destination.resolve() == self.path.resolve():
+            raise ValueError("Tệp sao lưu phải khác tệp dữ liệu đang sử dụng.")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with self.session() as source:
+            backup = sqlite3.connect(destination)
+            try:
+                source.backup(backup)
+            finally:
+                backup.close()
+        return destination

@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+!pysidedeploy.spec
+*.sqlite3
+!assets/lop_hoc_nho_mau.sqlite3
+*.db
+
+# Built Windows packages; publish the ZIP through GitHub Releases instead.
+release/
+
+# Machine-specific Windows shortcut and folder configuration.
+*.lnk
+desktop.ini

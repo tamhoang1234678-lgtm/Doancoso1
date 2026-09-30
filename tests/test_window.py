@@ -1,0 +1,70 @@
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QDate
+from PySide6.QtWidgets import QApplication
+
+from tutor_app.storage import Storage
+from tutor_app.window import MainWindow
+
+
+class WindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.db_path = Path.cwd() / ".tutor_app_window_test.sqlite3"
+        self.db_path.unlink(missing_ok=True)
+        self.storage = Storage(self.db_path)
+        self.window = MainWindow(self.storage)
+
+    def tearDown(self):
+        self.window.close()
+        self.db_path.unlink(missing_ok=True)
+
+    def test_all_pages_build_and_navigation_refreshes(self):
+        self.assertEqual(self.window.stack.count(), 5)
+        for page in range(5):
+            self.window.show_page(page)
+            self.assertEqual(self.window.stack.currentIndex(), page)
+
+    def test_class_roster_attendance_and_monthly_tuition_flow(self):
+        student_id = self.storage.add_student("Linh", "0909")
+        class_id = self.storage.add_class("Văn 8A", "Ngữ văn", schedule="T2, T5", monthly_fee=700_000)
+        self.storage.enroll_student(student_id, class_id)
+
+        attendance = self.window.pages[3]
+        attendance.refresh_classes()
+        attendance.day.setDate(QDate(2026, 9, 28))
+        self.assertEqual(attendance.table.rowCount(), 1)
+        attendance.table.cellWidget(0, 2).setCurrentIndex(1)
+        with patch("tutor_app.window.QMessageBox.information"):
+            attendance.save()
+        self.assertEqual(self.storage.attendance_roster(class_id, "2026-09-28")[0]["status"], "absent")
+
+        tuition = self.window.pages[4]
+        tuition.month.setDate(QDate(2026, 9, 1))
+        self.assertEqual(tuition.table.rowCount(), 1)
+        self.assertIn("700,000 đ", tuition.summary.text())
+
+    def test_students_and_classes_pages_reflect_saved_records(self):
+        self.storage.add_student("Thảo", "0988")
+        students = self.window.pages[1]
+        students.refresh()
+        self.assertEqual(students.table.rowCount(), 1)
+        self.assertEqual(students.table.item(0, 0).text(), "Thảo")
+
+        self.storage.add_class("Anh 7B", "Tiếng Anh", monthly_fee=600_000)
+        classes = self.window.pages[2]
+        classes.refresh()
+        self.assertEqual(classes.table.rowCount(), 1)
+        self.assertEqual(classes.table.item(0, 0).text(), "Anh 7B")
+
+
+if __name__ == "__main__":
+    unittest.main()
