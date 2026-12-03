@@ -167,5 +167,21 @@ class StorageTests(unittest.TestCase):
         # Overview lọc đúng thứ qua parse_schedule
         ov = self.db.overview(date.today().strftime("%Y-%m"), "T2")
         self.assertTrue(any(c["name"] == "Toán 8A" for c in ov["classes_today"]))
+
+    def test_opening_attendance_roster_does_not_create_records(self):
+        today = date.today().isoformat()
+        student_id = self.db.add_student("Lan")
+        class_id = self.db.add_class("Toán 7", "Toán", monthly_fee=400_000)
+        self.db.enroll_student(student_id, class_id)
+
+        roster = self.db.attendance_roster(class_id, today)
+        self.assertEqual(len(roster), 1)
+        self.assertEqual(roster[0]["status"], "present")
+
+        with self.db.session() as conn:
+            session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+            attendance_count = conn.execute("SELECT COUNT(*) FROM attendance").fetchone()[0]
+        self.assertEqual(session_count, 0)
+        self.assertEqual(attendance_count, 0)
 if __name__ == "__main__":
     unittest.main()
