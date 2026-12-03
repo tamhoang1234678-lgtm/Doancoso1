@@ -252,5 +252,23 @@ class StorageTests(unittest.TestCase):
                     "INSERT INTO tuition_charges(student_id, class_id, month, amount, paid) VALUES (?, ?, '2026-09', 500000, 600000)",
                     (sid, cid),
                 )
+
+    def test_point_lookup_getters(self):
+        self.assertIsNone(self.db.get_student(999))
+        self.assertIsNone(self.db.get_class(999))
+        self.assertIsNone(self.db.get_charge(999))
+
+        month = date.today().strftime("%Y-%m")
+        sid = self.db.add_student("Vy", "0905")
+        cid = self.db.add_class("Sinh 12", "Sinh học", monthly_fee=450_000)
+        self.db.enroll_student(sid, cid)
+        self.db.ensure_month_charges(month)
+
+        self.assertEqual(self.db.get_student(sid)["name"], "Vy")
+        self.assertEqual(self.db.get_class(cid)["name"], "Sinh 12")
+        charge_id = self.db.tuition_rows(month)[0]["id"]
+        charge = self.db.get_charge(charge_id)
+        self.assertEqual(charge["student_name"], "Vy")
+        self.assertEqual(charge["remaining"], 450_000)
 if __name__ == "__main__":
     unittest.main()

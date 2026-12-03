@@ -267,6 +267,10 @@ class Storage:
                 raise ValueError("Học sinh đã có điểm danh hoặc công nợ, không thể xóa. Hãy chuyển sang 'Ngừng học'.")
             db.execute("DELETE FROM students WHERE id = ?", (student_id,))
 
+    def get_student(self, student_id: int) -> dict[str, Any] | None:
+        with self.session() as db:
+            row = db.execute("SELECT * FROM students WHERE id = ?", (student_id,)).fetchone()
+            return dict(row) if row else None
     # Classes and enrollment
     def classes(self, active_only: bool = False) -> list[dict[str, Any]]:
         sql = """SELECT c.*, COUNT(s.id) AS student_count
@@ -571,6 +575,18 @@ class Storage:
                    ORDER BY remaining DESC, fold(s.name)""", (month,)
             )]
 
+    def get_charge(self, charge_id: int) -> dict[str, Any] | None:
+        with self.session() as db:
+            row = db.execute(
+                """SELECT tc.*, s.name AS student_name, c.name AS class_name,
+                          MAX(tc.amount - tc.paid, 0) AS remaining
+                   FROM tuition_charges tc
+                   JOIN students s ON s.id = tc.student_id
+                   JOIN classes c ON c.id = tc.class_id
+                   WHERE tc.id = ?""",
+                (charge_id,),
+            ).fetchone()
+            return dict(row) if row else None
     def record_payment(self, charge_id: int, amount: int, note: str = "") -> None:
         if amount <= 0:
             raise ValueError("Số tiền thu phải lớn hơn 0.")

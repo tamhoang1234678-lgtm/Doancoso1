@@ -413,7 +413,7 @@ class StudentsPage(Page):
 
     def update_drawer(self):
         student_id = self.selected()
-        student = next((r for r in self.storage.students() if r["id"] == student_id), None) if student_id else None
+        student = self.storage.get_student(student_id) if student_id is not None else None
         if not student:
             self.d_name.setText("Chưa chọn học sinh")
             self.d_phone.setStyleSheet("font-size: 13.5px; color: #64748b;")
@@ -474,26 +474,23 @@ class StudentsPage(Page):
         student_id = self.selected()
         if student_id is None:
             return
-        student = next((r for r in self.storage.students() if r["id"] == student_id), None)
+        student = self.storage.get_student(student_id)
         if not student:
             return
         dialog = StudentDialog(self, student, storage=self.storage)
         if dialog.exec() == StudentDialog.DialogCode.Accepted:
-            try:
-                self.storage.update_student(student_id, **dialog.values())
-                self.storage.set_student_classes(student_id, dialog.selected_class_ids())
-                self.refresh()
-            except ValueError as error:
-                QMessageBox.warning(self, "Không thể lưu", str(error))
+            self.storage.update_student(student_id, **dialog.values())
+            self.storage.set_student_classes(student_id, dialog.selected_class_ids())
+            self.refresh()
 
     @guarded
     def toggle_student(self):
         student_id = self.selected()
         if student_id is not None:
-            student = next(r for r in self.storage.students() if r["id"] == student_id)
-            self.storage.update_student(student_id, active=0 if student["active"] else 1)
-            self.refresh()
-
+            student = self.storage.get_student(student_id)
+            if student:
+                self.storage.update_student(student_id, active=0 if student["active"] else 1)
+                self.refresh()
 
 class ClassesPage(Page):
     def __init__(self, storage):
@@ -568,28 +565,22 @@ class ClassesPage(Page):
         if not item:
             return
         class_id = item.data(Qt.ItemDataRole.UserRole)
-        record = next((r for r in self.storage.classes() if r["id"] == class_id), None)
+        record = self.storage.get_class(class_id)
         if not record:
             return
         dialog = ClassDialog(self, record, storage=self.storage)
         if dialog.exec() == ClassDialog.DialogCode.Accepted:
-            try:
-                self.storage.update_class(class_id, **dialog.values())
-                self.refresh()
-            except ValueError as error:
-                QMessageBox.warning(self, "Không thể lưu", str(error))
+            self.storage.update_class(class_id, **dialog.values())
+            self.refresh()
 
     @guarded
     def toggle_class(self):
         item = self.selected()
         if item:
-            record = next(r for r in self.storage.classes() if r["id"] == item.data(Qt.ItemDataRole.UserRole))
-            try:
+            record = self.storage.get_class(item.data(Qt.ItemDataRole.UserRole))
+            if record:
                 self.storage.update_class(record["id"], active=0 if record["active"] else 1)
                 self.refresh()
-            except ValueError as error:
-                QMessageBox.warning(self, "Không thể đổi trạng thái", str(error))
-
     @guarded
     def manage_roster(self):
         item = self.selected()
@@ -932,16 +923,13 @@ class TuitionPage(Page):
             QMessageBox.information(self, "Chọn học sinh", "Hãy chọn một dòng học phí cần ghi nhận thanh toán.")
             return
         charge_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-        record = next((item for item in self.storage.tuition_rows(self.month_key()) if item["id"] == charge_id), None)
+        record = self.storage.get_charge(charge_id)
         if not record or record["remaining"] <= 0:
             return
         dialog = PaymentDialog(record["remaining"], self)
         if dialog.exec() == PaymentDialog.DialogCode.Accepted:
-            try:
-                self.storage.record_payment(charge_id, dialog.amount.value(), dialog.note.text())
-                self.refresh()
-            except ValueError as error:
-                QMessageBox.warning(self, "Không thể lưu", str(error))
+            self.storage.record_payment(charge_id, dialog.amount.value(), dialog.note.text())
+            self.refresh()
 
     @guarded
     def show_history(self, *_):
@@ -950,14 +938,13 @@ class TuitionPage(Page):
             QMessageBox.information(self, "Chọn học sinh", "Hãy chọn một dòng học phí để xem lịch sử thu.")
             return
         charge_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
-        record = next((item for item in self.storage.tuition_rows(self.month_key()) if item["id"] == charge_id), None)
+        record = self.storage.get_charge(charge_id)
         if not record:
             return
         dialog = PaymentHistoryDialog(self.storage, record, self)
         dialog.exec()
         if dialog.changed:
             self.refresh()
-
 
 class MainWindow(QMainWindow):
     NAV_ITEMS = [("Tổng quan", "⊞"), ("Học sinh", "♟"), ("Lớp học", "▦"), ("Điểm danh", "✔"), ("Học phí", "₫")]
