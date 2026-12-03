@@ -1,4 +1,5 @@
 import unittest
+import sqlite3
 from datetime import date
 from pathlib import Path
 
@@ -210,5 +211,46 @@ class StorageTests(unittest.TestCase):
             [s["name"] for s in self.db.students()],
             ["Ân Trần", "Đức Anh", "Nguyễn Văn Bình"],
         )
+
+    def test_schema_version_indexes_and_check_constraints(self):
+        with self.db.session() as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertEqual(version, 3)
+
+            indexes = {
+                row[0]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+            }
+            self.assertTrue(
+                {"idx_enroll_class", "idx_att_student", "idx_charge_month", "idx_payment_charge"}.issubset(indexes)
+            )
+
+            # Kiểm tra CHECK ngay cả khi ghi trực tiếp bằng SQL
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO students(name, active) VALUES ('Test', 2)")
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO classes(name, subject, monthly_fee) VALUES ('Lớp', 'Toán', -100)")
+
+            sid = conn.execute("INSERT INTO students(name) VALUES ('Nam')").lastrowid
+            cid = conn.execute(
+                "INSERT INTO classes(name, subject, monthly_fee) VALUES ('Toán 9', 'Toán', 500000)").lastrowid
+            sess_id = conn.execute("INSERT INTO sessions(class_id, session_date) VALUES (?, '2026-09-01')",
+                                   (cid,)).lastrowid
+
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO attendance(session_id, student_id, status) VALUES (?, ?, 'unknown')",
+                    (sess_id, sid),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO tuition_charges(student_id, class_id, month, amount, paid) VALUES (?, ?, '2026-9', 500000, 0)",
+                    (sid, cid),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO tuition_charges(student_id, class_id, month, amount, paid) VALUES (?, ?, '2026-09', 500000, 600000)",
+                    (sid, cid),
+                )
 if __name__ == "__main__":
     unittest.main()
