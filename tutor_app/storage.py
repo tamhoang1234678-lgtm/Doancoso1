@@ -1,12 +1,13 @@
 """Local SQLite storage for the tutoring-class desktop app."""
 
 from __future__ import annotations
-import unicodedata
+
 import os
 import re
 import shutil
 import sqlite3
 import sys
+import unicodedata
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -50,10 +51,25 @@ def default_database_path() -> Path:
     root.mkdir(parents=True, exist_ok=True)
     return create_user_database_copy(root / "lop_hoc_nho.sqlite3")
 
+
 def fold(text: Any) -> str:
     raw = "" if text is None else str(text)
     normalized = unicodedata.normalize("NFD", raw.replace("đ", "d").replace("Đ", "D"))
     return "".join(ch for ch in normalized if not unicodedata.combining(ch)).casefold()
+
+
+def normalize_phone(phone: str) -> str:
+    raw = (phone or "").strip()
+    if not raw:
+        return ""
+    if not re.fullmatch(r"\+?[0-9\s().-]+", raw):
+        raise ValueError("Số điện thoại chỉ được chứa chữ số và ký tự +, -, (), khoảng trắng.")
+    digits = re.sub(r"\D", "", raw)
+    if not (8 <= len(digits) <= 15):
+        raise ValueError("Số điện thoại không hợp lệ (cần từ 8 đến 15 chữ số).")
+    return raw
+
+
 BASE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS students (
     id INTEGER PRIMARY KEY,
@@ -124,7 +140,29 @@ MIGRATIONS: dict[int, str] = {
     CREATE INDEX IF NOT EXISTS idx_payment_charge ON payments(charge_id);
     """,
 }
+
+
 class Storage:
+    _STUDENT_SELECT = """
+        SELECT s.*,
+               COALESCE(
+                   (SELECT GROUP_CONCAT(label, ', ')
+                    FROM (
+                        SELECT CASE
+                                   WHEN c.subject <> '' AND instr(fold(c.name), fold(c.subject)) = 0
+                                   THEN c.name || ' (' || c.subject || ')'
+                                   ELSE c.name
+                               END AS label
+                        FROM enrollments e
+                        JOIN classes c ON c.id = e.class_id
+                        WHERE e.student_id = s.id
+                        ORDER BY fold(c.name)
+                    )),
+                   ''
+               ) AS enrolled_classes
+        FROM students s
+    """
+
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path else default_database_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,11 +255,12 @@ class Storage:
                     db.execute(f"PRAGMA user_version = {version}")
         finally:
             db.close()
+
     # Student records
     def students(self, search: str = "", active_only: bool = False) -> list[dict[str, Any]]:
         sql = (
-            "SELECT * FROM students "
-            "WHERE fold(name || ' ' || phone || ' ' || guardian) LIKE ? ESCAPE '\\'"
+            f"{self._STUDENT_SELECT} "
+            "WHERE fold(s.name || ' ' || s.phone || ' ' || s.guardian) LIKE ? ESCAPE '\\'"
         )
         needle = (
             fold(search.strip())
@@ -231,31 +270,60 @@ class Storage:
         )
         params: list[Any] = [f"%{needle}%"]
         if active_only:
-            sql += " AND active = 1"
-        sql += " ORDER BY active DESC, fold(name)"
+            sql += " AND s.active = 1"
+        sql += " ORDER BY s.active DESC, fold(s.name)"
         with self.session() as db:
             return [dict(row) for row in db.execute(sql, params)]
 
+    def get_student(self, student_id: int) -> dict[str, Any] | None:
+        with self.session() as db:
+            row = db.execute(f"{self._STUDENT_SELECT} WHERE s.id = ?", (student_id,)).fetchone()
+            return dict(row) if row else None
+
+    def find_duplicate_student(
+        self,
+        name: str,
+        phone: str = "",
+        exclude_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        norm_name = fold(name.strip())
+        norm_digits = re.sub(r"\D", "", phone or "")
+        if not norm_name or not norm_digits:
+            return None
+        with self.session() as db:
+            for row in db.execute("SELECT id, name, phone FROM students"):
+                if exclude_id is not None and int(row["id"]) == exclude_id:
+                    continue
+                if fold(row["name"]) == norm_name and re.sub(r"\D", "", row["phone"] or "") == norm_digits:
+                    return dict(row)
+        return None
+
     def add_student(
-            self,
-            name: str,
-            phone: str = "",
-            guardian: str = "",
-            subject_note: str = "",
-            notes: str = "",
-            class_ids: list[int] | set[int] | None = None,
+        self,
+        name: str,
+        phone: str = "",
+        guardian: str = "",
+        subject_note: str = "",
+        notes: str = "",
+        class_ids: list[int] | set[int] | None = None,
     ) -> int:
         if not name.strip():
             raise ValueError("Tên học sinh không được để trống.")
+        clean_phone = normalize_phone(phone)
+        dup = self.find_duplicate_student(name, clean_phone)
+        if dup:
+            raise ValueError(f"Học sinh '{dup['name']}' với SĐT '{dup['phone']}' đã tồn tại.")
+
         target = {int(cid) for cid in class_ids} if class_ids else set()
         if target:
             problems = self.find_student_conflicts(0, target)
             if problems:
                 raise ValueError("\n".join(problems))
+
         with self.session() as db:
             cur = db.execute(
                 "INSERT INTO students(name, phone, guardian, subject_note, notes) VALUES (?, ?, ?, ?, ?)",
-                (name.strip(), phone.strip(), guardian.strip(), subject_note.strip(), notes.strip()),
+                (name.strip(), clean_phone, guardian.strip(), "", notes.strip()),
             )
             student_id = int(cur.lastrowid)
             if target:
@@ -266,17 +334,30 @@ class Storage:
             return student_id
 
     def update_student(
-            self,
-            student_id: int,
-            class_ids: list[int] | set[int] | None = None,
-            **fields: Any,
+        self,
+        student_id: int,
+        class_ids: list[int] | set[int] | None = None,
+        **fields: Any,
     ) -> None:
-        allowed = {"name", "phone", "guardian", "subject_note", "notes", "active"}
+        allowed = {"name", "phone", "guardian", "notes", "active"}
         values = {key: value for key, value in fields.items() if key in allowed}
         if "name" in values and not str(values["name"]).strip():
             raise ValueError("Tên học sinh không được để trống.")
+        if "phone" in values:
+            values["phone"] = normalize_phone(str(values["phone"]))
         if not values and class_ids is None:
             return
+
+        current_student = self.get_student(student_id)
+        if current_student is None:
+            raise ValueError("Không tìm thấy học sinh.")
+
+        if "name" in values or "phone" in values:
+            check_name = str(values.get("name", current_student["name"]))
+            check_phone = str(values.get("phone", current_student["phone"]))
+            dup = self.find_duplicate_student(check_name, check_phone, exclude_id=student_id)
+            if dup:
+                raise ValueError(f"Học sinh '{dup['name']}' với SĐT '{dup['phone']}' đã tồn tại.")
 
         target: set[int] | None = None
         if class_ids is not None:
@@ -301,6 +382,7 @@ class Storage:
                         "INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)",
                         [(student_id, cid) for cid in sorted(target - current)],
                     )
+
     def delete_student(self, student_id: int) -> None:
         with self.session() as db:
             used = db.execute(
@@ -312,10 +394,6 @@ class Storage:
                 raise ValueError("Học sinh đã có điểm danh hoặc công nợ, không thể xóa. Hãy chuyển sang 'Ngừng học'.")
             db.execute("DELETE FROM students WHERE id = ?", (student_id,))
 
-    def get_student(self, student_id: int) -> dict[str, Any] | None:
-        with self.session() as db:
-            row = db.execute("SELECT * FROM students WHERE id = ?", (student_id,)).fetchone()
-            return dict(row) if row else None
     # Classes and enrollment
     def classes(self, active_only: bool = False) -> list[dict[str, Any]]:
         sql = """SELECT c.*, COUNT(s.id) AS student_count
@@ -527,9 +605,11 @@ class Storage:
 
     def save_attendance(self, class_id: int, session_date: str, records: list[dict[str, Any]]) -> None:
         try:
-            date.fromisoformat(session_date)
+            parsed_date = date.fromisoformat(session_date)
         except ValueError as exc:
             raise ValueError("Ngày điểm danh không hợp lệ (định dạng YYYY-MM-DD).") from exc
+        if parsed_date > date.today():
+            raise ValueError("Không thể lưu điểm danh cho ngày trong tương lai.")
 
         allowed = {"present", "late", "absent", "excused"}
         with self.session() as db:
@@ -632,7 +712,8 @@ class Storage:
                 (charge_id,),
             ).fetchone()
             return dict(row) if row else None
-    def record_payment(self, charge_id: int, amount: int, note: str = "") -> None:
+
+    def record_payment(self, charge_id: int, amount: int, note: str = "", paid_at: str | None = None) -> None:
         if amount <= 0:
             raise ValueError("Số tiền thu phải lớn hơn 0.")
         with self.session() as db:
@@ -642,7 +723,16 @@ class Storage:
             remaining = int(charge["amount"]) - int(charge["paid"])
             if amount > remaining:
                 raise ValueError("Số tiền thu vượt quá khoản còn thiếu.")
-            db.execute("INSERT INTO payments(charge_id, amount, note) VALUES (?, ?, ?)", (charge_id, amount, note.strip()))
+            if paid_at:
+                db.execute(
+                    "INSERT INTO payments(charge_id, amount, paid_at, note) VALUES (?, ?, ?, ?)",
+                    (charge_id, amount, paid_at.strip(), note.strip()),
+                )
+            else:
+                db.execute(
+                    "INSERT INTO payments(charge_id, amount, note) VALUES (?, ?, ?)",
+                    (charge_id, amount, note.strip()),
+                )
             db.execute("UPDATE tuition_charges SET paid = paid + ? WHERE id = ?", (amount, charge_id))
 
     def payments_for_charge(self, charge_id: int) -> list[dict[str, Any]]:
@@ -710,4 +800,3 @@ class Storage:
             finally:
                 backup.close()
         return destination
-

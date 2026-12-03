@@ -36,7 +36,7 @@ class WindowTests(unittest.TestCase):
 
     def test_class_roster_attendance_and_monthly_tuition_flow(self):
         today = date.today()
-        student_id = self.storage.add_student("Linh", "0909")
+        student_id = self.storage.add_student("Linh", "0909123456")
         class_id = self.storage.add_class("Văn 8A", "Ngữ văn", schedule="T2, T5", monthly_fee=700_000)
         self.storage.enroll_student(student_id, class_id)
 
@@ -55,21 +55,29 @@ class WindowTests(unittest.TestCase):
         with patch("tutor_app.window.QMessageBox.information"):
             tuition.generate_charges()
         self.assertEqual(tuition.table.rowCount(), 1)
-        self.assertEqual(tuition.cards[0].text(), "700,000 đ")
+        self.assertEqual(tuition.cards[0].text(), "700.000 đ")
 
     def test_students_and_classes_pages_reflect_saved_records(self):
-        self.storage.add_student("Thảo", "0988")
+        c1 = self.storage.add_class("Toán 9A", "Toán", monthly_fee=500_000)
+        s1 = self.storage.add_student("Thảo", "0909123457", class_ids=[c1])
         students = self.window.pages[1]
         students.refresh()
         self.assertEqual(students.table.rowCount(), 1)
         self.assertEqual(students.table.item(0, 0).text(), "Thảo")
-
+        self.assertEqual(students.table.item(0, 3).text(), "Toán 9A")
         self.storage.add_class("Anh 7B", "Tiếng Anh", monthly_fee=600_000)
         classes = self.window.pages[2]
+        classes = self.window.pages[2]
         classes.refresh()
-        self.assertEqual(classes.table.rowCount(), 1)
-        self.assertEqual(classes.table.item(0, 0).text(), "Anh 7B")
 
+        self.assertEqual(classes.table.rowCount(), 2)
+
+        class_names = {
+            classes.table.item(row, 0).text()
+            for row in range(classes.table.rowCount())
+        }
+
+        self.assertEqual(class_names, {"Toán 9A", "Anh 7B"})
     def test_guarded_catches_sqlite_errors_without_crashing(self):
         bad_file = Path.cwd() / ".tutor_app_not_a_db.txt"
         bad_file.write_text("day khong phai file sqlite", encoding="utf-8")

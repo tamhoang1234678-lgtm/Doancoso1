@@ -1,9 +1,13 @@
-from PySide6.QtCore import QEvent, QTime, Qt
-from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
+import logging
+import sqlite3
+
+from PySide6.QtCore import QDate, QEvent, QRegularExpression, QTime, Qt
+from PySide6.QtGui import QColor, QRegularExpressionValidator, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -28,8 +32,11 @@ from PySide6.QtWidgets import (
 )
 
 from .schedule import DAY_CODES, format_schedule, overlaps, parse_schedule
-import logging
-import sqlite3
+
+
+def money(value) -> str:
+    return f"{int(value or 0):,}".replace(",", ".") + " đ"
+
 
 def _fmt_minutes(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
@@ -60,7 +67,7 @@ def add_aligned_row(form: QFormLayout, text: str, widget):
     label = QLabel(text)
     label.setMinimumWidth(135)
     label.setStyleSheet("font-weight: 600; color: #334155; font-size: 14px;")
-    if isinstance(widget, (QLineEdit, QSpinBox, QComboBox)):
+    if isinstance(widget, (QLineEdit, QSpinBox, QComboBox, QDateEdit)):
         widget.setMinimumHeight(38)
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         label.setFixedHeight(38)
@@ -83,6 +90,7 @@ class MultiClassComboBox(QComboBox):
         self.classes_by_id = {c["id"]: c for c in classes_list}
         self._model = QStandardItemModel(self)
         self.setModel(self._model)
+        self.view().installEventFilter(self)
         self.view().viewport().installEventFilter(self)
 
         selected_set = set(selected_ids or [])
@@ -96,7 +104,11 @@ class MultiClassComboBox(QComboBox):
                 subj = c.get("subject") or ""
                 label = f"{c['name']} ({subj}) · {sched}" if subj else f"{c['name']} · {sched}"
                 item = QStandardItem(label)
-                item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setFlags(
+                    Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                )
                 item.setData(c["id"], Qt.ItemDataRole.UserRole)
                 item.setData(
                     Qt.CheckState.Checked if c["id"] in selected_set else Qt.CheckState.Unchecked,
@@ -143,22 +155,32 @@ class MultiClassComboBox(QComboBox):
             return f"Lớp '{cand['name']}' bị trùng ngày học ({days_text}) với lớp '{other['name']}'."
         return None
 
+    def _toggle_index(self, index) -> bool:
+        if not index.isValid():
+            return False
+        item = self._model.itemFromIndex(index)
+        if not item or not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+            return False
+        if item.checkState() == Qt.CheckState.Checked:
+            item.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            cid = item.data(Qt.ItemDataRole.UserRole)
+            conflict = self._find_conflict(cid)
+            if conflict:
+                QMessageBox.warning(self, "Trùng lịch học", conflict)
+            else:
+                item.setCheckState(Qt.CheckState.Checked)
+        self.update()
+        return True
+
     def eventFilter(self, obj, event):
         if obj == self.view().viewport() and event.type() == QEvent.Type.MouseButtonRelease:
             index = self.view().indexAt(event.position().toPoint())
-            if index.isValid():
-                item = self._model.itemFromIndex(index)
-                if item and (item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
-                    if item.checkState() == Qt.CheckState.Checked:
-                        item.setCheckState(Qt.CheckState.Unchecked)
-                    else:
-                        cid = item.data(Qt.ItemDataRole.UserRole)
-                        conflict = self._find_conflict(cid)
-                        if conflict:
-                            QMessageBox.warning(self, "Trùng lịch học", conflict)
-                        else:
-                            item.setCheckState(Qt.CheckState.Checked)
-                    self.update()
+            if self._toggle_index(index):
+                return True
+        if obj in (self.view(), self.view().viewport()) and event.type() == QEvent.Type.KeyPress:
+            if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if self._toggle_index(self.view().currentIndex()):
                     return True
         return super().eventFilter(obj, event)
 
@@ -184,7 +206,6 @@ class StudentDialog(QDialog):
         super().__init__(parent)
         self.storage = storage
         self.student = student
-        self.existing_subject_note = (student["subject_note"] or "") if student else ""
         self.setWindowTitle("Cập nhật hồ sơ học sinh" if student else "Thêm học sinh mới")
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
@@ -203,18 +224,18 @@ class StudentDialog(QDialog):
         self.name.setPlaceholderText("Nhập họ và tên đầy đủ")
         self.phone = QLineEdit(student["phone"] if student else "")
         self.phone.setPlaceholderText("Ví dụ: 0905123456")
+        self.phone.setValidator(QRegularExpressionValidator(QRegularExpression(r"\+?[0-9\s().-]{0,20}"), self.phone))
         self.guardian = QLineEdit(student["guardian"] if student else "")
         self.guardian.setPlaceholderText("Tên bố/mẹ hoặc người giám hộ")
 
         all_classes = self.storage.classes(active_only=False) if self.storage else []
         enrolled_ids = set(self.storage.student_class_ids(student["id"])) if (self.storage and student) else set()
         available_classes = [c for c in all_classes if c["active"] or c["id"] in enrolled_ids]
-        placeholder = (
-            f"Chọn lớp (đã ghi: {self.existing_subject_note})"
-            if (self.existing_subject_note and not enrolled_ids)
-            else "Chọn lớp học (có thể chọn nhiều lớp)…"
+        self.class_picker = MultiClassComboBox(
+            available_classes,
+            enrolled_ids,
+            placeholder="Chọn lớp học (Space / Enter hoặc click để tích chọn)…",
         )
-        self.class_picker = MultiClassComboBox(available_classes, enrolled_ids, placeholder=placeholder)
 
         self.notes = QTextEdit(student["notes"] if student else "")
         self.notes.setFixedHeight(84)
@@ -222,7 +243,7 @@ class StudentDialog(QDialog):
         add_aligned_row(form, "Họ và tên *", self.name)
         add_aligned_row(form, "Số điện thoại", self.phone)
         add_aligned_row(form, "Phụ huynh", self.guardian)
-        add_aligned_row(form, "Lớp / Môn đăng ký", self.class_picker)
+        add_aligned_row(form, "Lớp đăng ký", self.class_picker)
         add_aligned_row(form, "Ghi chú thêm", self.notes)
         layout.addLayout(form)
 
@@ -236,34 +257,34 @@ class StudentDialog(QDialog):
         return [c["id"] for c in self.class_picker.selected_classes()]
 
     def values(self):
-        selected = self.class_picker.selected_classes()
-        if selected:
-            parts = []
-            for c in selected:
-                subj = (c.get("subject") or "").strip()
-                name = (c.get("name") or "").strip()
-                if subj and subj.lower() not in name.lower():
-                    parts.append(f"{name} ({subj})")
-                else:
-                    parts.append(name)
-            subject_text = ", ".join(parts)
-        else:
-            subject_text = self.existing_subject_note if not self.storage else ""
         return {
             "name": self.name.text().strip(),
             "phone": self.phone.text().strip(),
             "guardian": self.guardian.text().strip(),
-            "subject_note": subject_text,
             "notes": self.notes.toPlainText().strip(),
         }
 
     def accept(self):
-        if not self.name.text().strip():
+        name = self.name.text().strip()
+        phone = self.phone.text().strip()
+        if not name:
             QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập họ và tên học sinh.")
             return
         if self.storage:
-            student_id = self.student["id"] if self.student else 0
-            problems = self.storage.find_student_conflicts(student_id, self.selected_class_ids())
+            student_id = self.student["id"] if self.student else None
+            try:
+                dup = self.storage.find_duplicate_student(name, phone, exclude_id=student_id)
+            except ValueError as error:
+                QMessageBox.warning(self, "Thông tin chưa hợp lệ", str(error))
+                return
+            if dup:
+                QMessageBox.warning(
+                    self,
+                    "Trùng học sinh",
+                    f"Học sinh '{dup['name']}' với số điện thoại '{dup['phone']}' đã có trong hệ thống.",
+                )
+                return
+            problems = self.storage.find_student_conflicts(student_id or 0, self.selected_class_ids())
             if problems:
                 QMessageBox.warning(self, "Trùng lịch học", "\n".join(problems))
                 return
@@ -467,9 +488,11 @@ class RosterDialog(QDialog):
     def refresh(self):
         self.enrolled.clear()
         for student in self.storage.enrollment_students(self.class_id):
-            item = f"{student['name']}   ·   {student['phone'] or 'Chưa có SĐT'}"
-            self.enrolled.addItem(item)
-            self.enrolled.item(self.enrolled.count() - 1).setData(256, student["id"])
+            label = f"{student['name']}   ·   {student['phone'] or 'Chưa có SĐT'}"
+            self.enrolled.addItem(label)
+            item = self.enrolled.item(self.enrolled.count() - 1)
+            item.setData(Qt.ItemDataRole.UserRole, student["id"])
+            item.setData(Qt.ItemDataRole.UserRole + 1, student["name"])
         self.available.clear()
         for student in self.storage.available_students(self.class_id):
             self.available.addItem(student["name"], student["id"])
@@ -485,24 +508,34 @@ class RosterDialog(QDialog):
                 QMessageBox.warning(self, "Trùng lịch học", str(error))
             except sqlite3.Error:
                 logging.exception("Lỗi CSDL khi thêm học sinh vào lớp")
-                QMessageBox.critical(self, "Lỗi cơ sở dữ liệu",
-                                     "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
+                QMessageBox.critical(self, "Lỗi cơ sở dữ liệu", "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
 
     def remove_student(self):
         item = self.enrolled.currentItem()
-        if item:
-            try:
-                self.storage.remove_enrollment(item.data(256), self.class_id)
-                self.refresh()
-            except (ValueError, sqlite3.Error):
-                logging.exception("Lỗi CSDL khi xóa học sinh khỏi lớp")
-                QMessageBox.critical(self, "Lỗi cơ sở dữ liệu",
-                                     "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
+        if not item:
+            QMessageBox.information(self, "Chọn học sinh", "Hãy chọn một học sinh trong danh sách để xóa khỏi lớp.")
+            return
+        student_name = item.data(Qt.ItemDataRole.UserRole + 1) or item.text()
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận xóa khỏi lớp",
+            f"Bạn có chắc muốn xóa học sinh '{student_name}' khỏi lớp này không?\n"
+            "Lịch sử điểm danh và công nợ cũ vẫn được giữ nguyên.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.storage.remove_enrollment(item.data(Qt.ItemDataRole.UserRole), self.class_id)
+            self.refresh()
+        except (ValueError, sqlite3.Error):
+            logging.exception("Lỗi CSDL khi xóa học sinh khỏi lớp")
+            QMessageBox.critical(self, "Lỗi cơ sở dữ liệu", "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
 
 
 class PaymentDialog(QDialog):
     def __init__(self, remaining: int, parent=None):
         super().__init__(parent)
+        self.remaining = max(int(remaining), 0)
         self.setWindowTitle("Ghi nhận thanh toán học phí")
         self.setMinimumWidth(480)
 
@@ -519,27 +552,58 @@ class PaymentDialog(QDialog):
         configure_form(form)
 
         self.amount = QSpinBox()
-        self.amount.setRange(1, max(remaining, 1))
-        self.amount.setValue(remaining)
         self.amount.setSingleStep(50_000)
         self.amount.setSuffix(" đ")
+        if self.remaining > 0:
+            self.amount.setRange(1, self.remaining)
+            self.amount.setValue(self.remaining)
+        else:
+            self.amount.setRange(0, 0)
+            self.amount.setValue(0)
+            self.amount.setEnabled(False)
+
+        self.paid_date = QDateEdit(QDate.currentDate())
+        self.paid_date.setCalendarPopup(True)
+        self.paid_date.setDisplayFormat("dd/MM/yyyy")
+        self.paid_date.setMaximumDate(QDate.currentDate())
+
+        self.method = QComboBox()
+        self.method.addItems(["Tiền mặt", "Chuyển khoản", "Khác"])
 
         self.note = QLineEdit()
-        self.note.setPlaceholderText("Ví dụ: Chuyển khoản hoặc tiền mặt")
+        self.note.setPlaceholderText("Ví dụ: Đóng đợt 1, mã giao dịch…")
 
-        rem_label = QLabel(f"{remaining:,.0f} đ")
-        rem_label.setStyleSheet("font-weight: 700; color: #b91c1c; font-size: 16px;")
+        rem_text = money(self.remaining) if self.remaining > 0 else "0 đ (Đã thanh toán đủ)"
+        rem_label = QLabel(rem_text)
+        rem_label.setStyleSheet(
+            f"font-weight: 700; color: {'#b91c1c' if self.remaining > 0 else '#15803d'}; font-size: 16px;"
+        )
 
         add_aligned_row(form, "Số tiền còn thiếu", rem_label)
         add_aligned_row(form, "Số tiền thực thu", self.amount)
-        add_aligned_row(form, "Hình thức / Ghi chú", self.note)
+        add_aligned_row(form, "Ngày thu", self.paid_date)
+        add_aligned_row(form, "Hình thức thu", self.method)
+        add_aligned_row(form, "Ghi chú thêm", self.note)
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         style_dialog_buttons(buttons)
+        save_btn = buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_btn and self.remaining <= 0:
+            save_btn.setEnabled(False)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def formatted_note(self) -> str:
+        method = self.method.currentText().strip()
+        extra = self.note.text().strip()
+        return f"{method} · {extra}" if extra else method
+
+    def paid_at_iso(self) -> str:
+        day_str = self.paid_date.date().toString("yyyy-MM-dd")
+        time_str = QTime.currentTime().toString("HH:mm:ss")
+        return f"{day_str} {time_str}"
 
 
 class PaymentHistoryDialog(QDialog):
@@ -561,7 +625,7 @@ class PaymentHistoryDialog(QDialog):
         layout.addWidget(title)
 
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Thời gian thu", "Số tiền", "Ghi chú", "Trạng thái"])
+        self.table.setHorizontalHeaderLabels(["Thời gian thu", "Số tiền", "Hình thức / Ghi chú", "Trạng thái"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -602,7 +666,7 @@ class PaymentHistoryDialog(QDialog):
             c_time.setData(Qt.ItemDataRole.UserRole, item["id"])
             c_time.setData(Qt.ItemDataRole.UserRole + 1, is_voided)
 
-            c_amount = QTableWidgetItem(f"{item['amount']:,} đ")
+            c_amount = QTableWidgetItem(money(item["amount"]))
             c_note = QTableWidgetItem(item["note"] or "—")
             c_status = QTableWidgetItem(
                 f"Đã hủy ({item['voided_at']})" if is_voided else "Hợp lệ"

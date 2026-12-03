@@ -1,3 +1,6 @@
+import functools
+import logging
+import sqlite3
 from datetime import date
 
 from PySide6.QtCore import QDate, QEvent, QRectF, Qt
@@ -24,13 +27,13 @@ from PySide6.QtWidgets import (
 )
 
 from .dialogs import ClassDialog, PaymentDialog, PaymentHistoryDialog, RosterDialog, StudentDialog
+from .schedule import parse_schedule
 
-import functools
-import logging
-import sqlite3
-from datetime import date
+
 def money(value):
-    return f"{int(value or 0):,} đ"
+    return f"{int(value or 0):,}".replace(",", ".") + " đ"
+
+
 def guarded(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -48,13 +51,14 @@ def guarded(method):
 
     return wrapper
 
+
 def make_table(headers):
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     table.verticalHeader().setVisible(False)
     table.verticalHeader().setDefaultSectionSize(52)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -187,7 +191,7 @@ class Page(QWidget):
     def __init__(self, title, subtitle=""):
         super().__init__()
         self.layout = QVBoxLayout(self)
-        self.layout.setContentsMargins(32, 28, 32, 28)
+        self.layout.setContentsMargins(24, 22, 24, 22)
         self.layout.setSpacing(18)
 
         header = QVBoxLayout()
@@ -311,11 +315,14 @@ class StudentsPage(Page):
         self.search.textChanged.connect(self.refresh)
 
         self.active_filter = QComboBox()
-        self.active_filter.setMinimumWidth(170)
+        self.active_filter.setMinimumWidth(160)
         self.active_filter.addItem("Tất cả trạng thái", None)
         self.active_filter.addItem("Đang học", 1)
         self.active_filter.addItem("Đã nghỉ", 0)
         self.active_filter.currentIndexChanged.connect(self.refresh)
+
+        self.toggle_drawer_btn = QPushButton("Ẩn chi tiết")
+        self.toggle_drawer_btn.clicked.connect(self.toggle_drawer)
 
         self.add_button = QPushButton("＋  Thêm học sinh")
         self.add_button.setObjectName("primaryButton")
@@ -323,6 +330,7 @@ class StudentsPage(Page):
 
         toolbar.addWidget(self.search, 1)
         toolbar.addWidget(self.active_filter)
+        toolbar.addWidget(self.toggle_drawer_btn)
         toolbar.addWidget(self.add_button)
         self.layout.addWidget(toolbar_card)
 
@@ -333,17 +341,18 @@ class StudentsPage(Page):
         table_card.setObjectName("contentCard")
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(0, 0, 0, 0)
-        self.table = make_table(["Họ và tên", "Điện thoại", "Phụ huynh", "Môn học / ghi chú", "Trạng thái"])
+        self.table = make_table(["Họ và tên", "Điện thoại", "Phụ huynh", "Lớp đang học", "Trạng thái"])
         self.table.doubleClicked.connect(self.edit_student)
+        self.table.activated.connect(self.edit_student)
         self.table.itemSelectionChanged.connect(self.update_drawer)
         table_layout.addWidget(self.table)
         body.addWidget(table_card, 7)
 
         self.drawer = QFrame()
         self.drawer.setObjectName("detailCard")
-        self.drawer.setFixedWidth(330)
+        self.drawer.setFixedWidth(290)
         drawer_layout = QVBoxLayout(self.drawer)
-        drawer_layout.setContentsMargins(22, 20, 22, 20)
+        drawer_layout.setContentsMargins(20, 18, 20, 18)
         drawer_layout.setSpacing(10)
 
         drawer_header = QLabel("Thông tin học viên")
@@ -398,7 +407,7 @@ class StudentsPage(Page):
 
         self.edit_button = QPushButton("Chỉnh sửa hồ sơ")
         self.edit_button.clicked.connect(self.edit_student)
-        self.toggle_button = QPushButton("Đổi trạng thái học")
+        self.toggle_button = QPushButton("Cho nghỉ học")
         self.toggle_button.clicked.connect(self.toggle_student)
         drawer_layout.addWidget(self.edit_button)
         drawer_layout.addWidget(self.toggle_button)
@@ -406,6 +415,11 @@ class StudentsPage(Page):
         body.addWidget(self.drawer, 3)
         self.layout.addLayout(body, 1)
         self.refresh()
+
+    def toggle_drawer(self):
+        visible = not self.drawer.isVisible()
+        self.drawer.setVisible(visible)
+        self.toggle_drawer_btn.setText("Ẩn chi tiết" if visible else "Hiện chi tiết")
 
     def selected(self):
         row = self.table.currentRow()
@@ -423,16 +437,18 @@ class StudentsPage(Page):
             self.d_note.setText("")
             self.pie_chart.set_counts({})
             self.edit_button.setEnabled(False)
+            self.toggle_button.setText("Cho nghỉ học")
             self.toggle_button.setEnabled(False)
             return
         self.d_name.setText(student["name"])
         self.d_phone.setStyleSheet("font-size: 13.5px; color: #334155;")
         self.d_phone.setText(f"• Điện thoại: {student['phone'] or 'Chưa cập nhật'}")
         self.d_guardian.setText(f"• Phụ huynh: {student['guardian'] or 'Chưa cập nhật'}")
-        self.d_subject.setText(f"• Môn học: {student['subject_note'] or 'Chưa cập nhật'}")
+        self.d_subject.setText(f"• Lớp học: {student['enrolled_classes'] or 'Chưa xếp lớp'}")
         self.d_note.setText(f"• Ghi chú: {student['notes'] or 'Không có'}")
         self.pie_chart.set_counts(self.storage.student_attendance_summary(student_id))
         self.edit_button.setEnabled(True)
+        self.toggle_button.setText("Cho nghỉ học" if student["active"] else "Cho học lại")
         self.toggle_button.setEnabled(True)
 
     def refresh(self, *_):
@@ -447,7 +463,7 @@ class StudentsPage(Page):
             put(self.table, row, 0, record["name"], record["id"])
             put(self.table, row, 1, record["phone"] or "—")
             put(self.table, row, 2, record["guardian"] or "—")
-            put(self.table, row, 3, record["subject_note"] or "—")
+            put(self.table, row, 3, record["enrolled_classes"] or "—")
             if record["active"]:
                 put_badge(self.table, row, 4, "Đang học", "green")
             else:
@@ -481,14 +497,32 @@ class StudentsPage(Page):
                 class_ids=dialog.selected_class_ids(),
             )
             self.refresh()
+
     @guarded
     def toggle_student(self):
         student_id = self.selected()
-        if student_id is not None:
-            student = self.storage.get_student(student_id)
-            if student:
-                self.storage.update_student(student_id, active=0 if student["active"] else 1)
-                self.refresh()
+        if student_id is None:
+            return
+        student = self.storage.get_student(student_id)
+        if not student:
+            return
+        if student["active"]:
+            title = "Cho học sinh nghỉ học?"
+            msg = (
+                f"Xác nhận chuyển '{student['name']}' sang trạng thái Đã nghỉ?\n"
+                "Học sinh sẽ không hiện trong bảng điểm danh và không phát sinh công nợ mới; "
+                "lịch sử điểm danh và công nợ cũ vẫn được giữ nguyên."
+            )
+            new_active = 0
+        else:
+            title = "Cho học sinh học lại?"
+            msg = f"Xác nhận cho '{student['name']}' học lại?"
+            new_active = 1
+        if QMessageBox.question(self, title, msg) != QMessageBox.StandardButton.Yes:
+            return
+        self.storage.update_student(student_id, active=new_active)
+        self.refresh()
+
 
 class ClassesPage(Page):
     def __init__(self, storage):
@@ -505,7 +539,7 @@ class ClassesPage(Page):
         self.roster_button.clicked.connect(self.manage_roster)
         self.edit_button = QPushButton("Sửa thông tin lớp")
         self.edit_button.clicked.connect(self.edit_class)
-        self.toggle_button = QPushButton("Đổi trạng thái")
+        self.toggle_button = QPushButton("Đóng lớp")
         self.toggle_button.clicked.connect(self.toggle_class)
         self.add_button = QPushButton("＋  Tạo lớp học")
         self.add_button.setObjectName("primaryButton")
@@ -524,13 +558,33 @@ class ClassesPage(Page):
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Tên lớp", "Môn / khối", "Lịch học", "Địa điểm", "Sĩ số", "Học phí / tháng", "Trạng thái"])
         self.table.doubleClicked.connect(self.edit_class)
+        self.table.activated.connect(self.edit_class)
+        self.table.itemSelectionChanged.connect(self.update_actions)
         table_layout.addWidget(self.table)
         self.layout.addWidget(table_card, 1)
         self.refresh()
 
+    def update_actions(self):
+        item = self.selected()
+        if not item:
+            self.roster_button.setEnabled(False)
+            self.edit_button.setEnabled(False)
+            self.toggle_button.setText("Đóng lớp")
+            self.toggle_button.setEnabled(False)
+            return
+        record = self.storage.get_class(item.data(Qt.ItemDataRole.UserRole))
+        has_record = record is not None
+        self.roster_button.setEnabled(has_record)
+        self.edit_button.setEnabled(has_record)
+        self.toggle_button.setEnabled(has_record)
+        self.toggle_button.setText("Đóng lớp" if (record and record["active"]) else "Mở lại lớp")
+
     def refresh(self):
+        current_item = self.selected()
+        current_id = current_item.data(Qt.ItemDataRole.UserRole) if current_item else None
         records = self.storage.classes()
         self.table.setRowCount(len(records))
+        restore_row = -1
         for row, record in enumerate(records):
             put(self.table, row, 0, record["name"], record["id"])
             put(self.table, row, 1, " · ".join(x for x in (record["subject"], record["grade"]) if x))
@@ -542,6 +596,11 @@ class ClassesPage(Page):
                 put_badge(self.table, row, 6, "Đang mở", "green")
             else:
                 put_badge(self.table, row, 6, "Đã đóng", "gray")
+            if current_id is not None and record["id"] == current_id:
+                restore_row = row
+        if restore_row >= 0:
+            self.table.selectRow(restore_row)
+        self.update_actions()
 
     def selected(self):
         row = self.table.currentRow()
@@ -551,11 +610,8 @@ class ClassesPage(Page):
     def add_class(self):
         dialog = ClassDialog(self, storage=self.storage)
         if dialog.exec() == ClassDialog.DialogCode.Accepted:
-            try:
-                self.storage.add_class(**dialog.values())
-                self.refresh()
-            except ValueError as error:
-                QMessageBox.warning(self, "Không thể lưu", str(error))
+            self.storage.add_class(**dialog.values())
+            self.refresh()
 
     @guarded
     def edit_class(self, *_):
@@ -574,11 +630,30 @@ class ClassesPage(Page):
     @guarded
     def toggle_class(self):
         item = self.selected()
-        if item:
-            record = self.storage.get_class(item.data(Qt.ItemDataRole.UserRole))
-            if record:
-                self.storage.update_class(record["id"], active=0 if record["active"] else 1)
-                self.refresh()
+        if not item:
+            return
+        record = self.storage.get_class(item.data(Qt.ItemDataRole.UserRole))
+        if not record:
+            return
+        if record["active"]:
+            title = "Đóng lớp học?"
+            msg = (
+                f"Xác nhận đóng lớp '{record['name']}'?\n"
+                "Lớp đóng sẽ không hiện ở Điểm danh và không phát sinh công nợ mới; công nợ cũ vẫn còn."
+            )
+            new_active = 0
+        else:
+            title = "Mở lại lớp học?"
+            msg = (
+                f"Xác nhận mở lại lớp '{record['name']}'?\n"
+                "Lớp sẽ xuất hiện trở lại ở Điểm danh và hệ thống sẽ kiểm tra trùng phòng/giáo viên."
+            )
+            new_active = 1
+        if QMessageBox.question(self, title, msg) != QMessageBox.StandardButton.Yes:
+            return
+        self.storage.update_class(record["id"], active=new_active)
+        self.refresh()
+
     @guarded
     def manage_roster(self):
         item = self.selected()
@@ -655,6 +730,9 @@ class AttendancePage(Page):
     def __init__(self, storage):
         super().__init__("Điểm danh", "Chọn lớp và buổi học để ghi nhận chuyên cần từng học sinh.")
         self.storage = storage
+        self._dirty = False
+        self._current_class_id = None
+        self._current_day = QDate.currentDate()
 
         toolbar_card = QFrame()
         toolbar_card.setObjectName("toolbarCard")
@@ -663,15 +741,19 @@ class AttendancePage(Page):
         toolbar.setSpacing(14)
 
         self.class_select = QComboBox()
-        self.class_select.setMinimumWidth(260)
-        self.class_select.currentIndexChanged.connect(self.refresh_roster)
+        self.class_select.setMinimumWidth(240)
+        self.class_select.currentIndexChanged.connect(self._on_class_changed)
 
         self.day = QDateEdit()
         self.day.setCalendarPopup(True)
         self.day.setDisplayFormat("dd/MM/yyyy")
-        self.day.setDate(QDate.currentDate())
-        self.day.setMinimumWidth(150)
-        self.day.dateChanged.connect(self.refresh_roster)
+        self.day.setDate(self._current_day)
+        self.day.setMaximumDate(QDate.currentDate())
+        self.day.setMinimumWidth(145)
+        self.day.dateChanged.connect(self._on_day_changed)
+
+        self.mark_all_present_button = QPushButton("Đánh dấu tất cả có mặt")
+        self.mark_all_present_button.clicked.connect(self.mark_all_present)
 
         lbl_class = QLabel("Lớp học:")
         lbl_class.setStyleSheet("font-weight: 700; color: #334155;")
@@ -680,10 +762,19 @@ class AttendancePage(Page):
 
         toolbar.addWidget(lbl_class)
         toolbar.addWidget(self.class_select, 1)
-        toolbar.addSpacing(12)
+        toolbar.addSpacing(8)
         toolbar.addWidget(lbl_day)
         toolbar.addWidget(self.day)
+        toolbar.addWidget(self.mark_all_present_button)
         self.layout.addWidget(toolbar_card)
+
+        self.schedule_warning = QLabel("")
+        self.schedule_warning.setStyleSheet(
+            "background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; "
+            "border-radius: 8px; padding: 8px 14px; font-weight: 600;"
+        )
+        self.schedule_warning.setVisible(False)
+        self.layout.addWidget(self.schedule_warning)
 
         cards_layout, self.cards = make_metric_row([
             ("Tổng sĩ số", "#0f172a"),
@@ -706,8 +797,8 @@ class AttendancePage(Page):
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.table.setColumnWidth(1, 165)
-        self.table.setColumnWidth(2, 200)
+        self.table.setColumnWidth(1, 155)
+        self.table.setColumnWidth(2, 195)
 
         table_layout.addWidget(self.table)
         self.layout.addWidget(table_card, 1)
@@ -718,7 +809,83 @@ class AttendancePage(Page):
         self.layout.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignRight)
         self.refresh_classes()
 
+    def _day_code(self, qdate: QDate) -> str:
+        dow = qdate.dayOfWeek()
+        return f"T{dow + 1}" if dow < 7 else "CN"
+
+    def _update_schedule_warning(self):
+        class_id = self.class_select.currentData()
+        if class_id is None:
+            self.schedule_warning.setVisible(False)
+            return
+        record = self.storage.get_class(class_id)
+        if not record:
+            self.schedule_warning.setVisible(False)
+            return
+        slot = parse_schedule(record.get("schedule") or "")
+        code = self._day_code(self.day.date())
+        if slot.days and code not in slot.days:
+            self.schedule_warning.setText(
+                f"Lưu ý: Ngày đã chọn ({code}) không nằm trong lịch học của lớp ({record['schedule']})."
+            )
+            self.schedule_warning.setVisible(True)
+        else:
+            self.schedule_warning.setVisible(False)
+
+    def _confirm_discard_if_dirty(self) -> bool:
+        if not self._dirty:
+            return True
+        reply = QMessageBox.question(
+            self,
+            "Chưa lưu điểm danh",
+            "Bảng điểm danh hiện tại có thay đổi chưa lưu. Bạn có muốn chuyển đi và bỏ các thay đổi này không?",
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def _on_class_changed(self, *_):
+        new_id = self.class_select.currentData()
+        if new_id == self._current_class_id:
+            return
+        if not self._confirm_discard_if_dirty():
+            self.class_select.blockSignals(True)
+            idx = self.class_select.findData(self._current_class_id)
+            if idx >= 0:
+                self.class_select.setCurrentIndex(idx)
+            self.class_select.blockSignals(False)
+            return
+        self.refresh_roster()
+
+    def _on_day_changed(self, new_date: QDate):
+        if new_date == self._current_day:
+            return
+        if not self._confirm_discard_if_dirty():
+            self.day.blockSignals(True)
+            self.day.setDate(self._current_day)
+            self.day.blockSignals(False)
+            return
+        self.refresh_roster()
+
+    def _on_row_edited(self):
+        self._dirty = True
+        self.update_summary_cards()
+
+    def mark_all_present(self):
+        changed = False
+        for row in range(self.table.rowCount()):
+            container = self.table.cellWidget(row, 2)
+            if container:
+                btn = container.findChild(StatusSelectButton)
+                if btn and btn.currentData() != "present":
+                    btn.set_value("present", notify=False)
+                    changed = True
+        if changed:
+            self._dirty = True
+        self.update_summary_cards()
+
     def refresh(self):
+        self.day.blockSignals(True)
+        self.day.setMaximumDate(QDate.currentDate())
+        self.day.blockSignals(False)
         self.refresh_classes()
 
     def update_summary_cards(self):
@@ -759,11 +926,18 @@ class AttendancePage(Page):
 
     def refresh_roster(self, *_):
         class_id = self.class_select.currentData()
+        self._current_class_id = class_id
+        self._current_day = self.day.date()
+        self._dirty = False
+
         self.table.setRowCount(0)
         self.save_button.setEnabled(class_id is not None)
+        self.mark_all_present_button.setEnabled(class_id is not None)
+        self._update_schedule_warning()
         if class_id is None:
             self.update_summary_cards()
             return
+
         day = self.day.date().toString("yyyy-MM-dd")
         records = self.storage.attendance_roster(class_id, day)
         self.table.setRowCount(len(records))
@@ -775,7 +949,7 @@ class AttendancePage(Page):
             holder.setStyleSheet("background: transparent;")
             h_layout = QHBoxLayout(holder)
             h_layout.setContentsMargins(16, 9, 16, 9)
-            select_btn = StatusSelectButton(record["status"], on_change=self.update_summary_cards)
+            select_btn = StatusSelectButton(record["status"], on_change=self._on_row_edited)
             h_layout.addWidget(select_btn)
             self.table.setCellWidget(row, 2, holder)
 
@@ -791,8 +965,10 @@ class AttendancePage(Page):
                 "padding: 4px 10px; font-size: 13.5px; color: #0f172a; }"
                 "QLineEdit:focus { border: 1px solid #0f766e; background: #f8fafc; }"
             )
+            note_input.textEdited.connect(lambda _text: setattr(self, "_dirty", True))
             n_layout.addWidget(note_input)
             self.table.setCellWidget(row, 3, note_holder)
+        self.mark_all_present_button.setEnabled(len(records) > 0)
         self.update_summary_cards()
 
     @guarded
@@ -800,6 +976,14 @@ class AttendancePage(Page):
         class_id = self.class_select.currentData()
         if class_id is None:
             return
+        if self.schedule_warning.isVisible():
+            reply = QMessageBox.question(
+                self,
+                "Điểm danh ngoài lịch học",
+                f"{self.schedule_warning.text()}\nBạn vẫn muốn lưu buổi điểm danh (học bù) này chứ?",
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
         records = []
         for row in range(self.table.rowCount()):
             btn = self.table.cellWidget(row, 2).findChild(StatusSelectButton)
@@ -810,6 +994,7 @@ class AttendancePage(Page):
                 "note": note_edit.text().strip() if note_edit else "",
             })
         self.storage.save_attendance(class_id, self.day.date().toString("yyyy-MM-dd"), records)
+        self._dirty = False
         QMessageBox.information(self, "Đã lưu", "Bảng điểm danh đã được cập nhật thành công.")
 
 
@@ -864,6 +1049,7 @@ class TuitionPage(Page):
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Học sinh", "Lớp học", "Mức học phí", "Đã đóng", "Còn thiếu", "Trạng thái"])
         self.table.doubleClicked.connect(self.show_history)
+        self.table.activated.connect(self.show_history)
         table_layout.addWidget(self.table)
         self.layout.addWidget(table_card, 1)
         self.refresh()
@@ -902,11 +1088,7 @@ class TuitionPage(Page):
     @guarded
     def generate_charges(self):
         mk = self.month_key()
-        try:
-            created = self.storage.ensure_month_charges(mk)
-        except ValueError as error:
-            QMessageBox.warning(self, "Không thể lập công nợ", str(error))
-            return
+        created = self.storage.ensure_month_charges(mk)
         self.refresh()
         label = self.month.date().toString("MM/yyyy")
         if created > 0:
@@ -926,7 +1108,12 @@ class TuitionPage(Page):
             return
         dialog = PaymentDialog(record["remaining"], self)
         if dialog.exec() == PaymentDialog.DialogCode.Accepted:
-            self.storage.record_payment(charge_id, dialog.amount.value(), dialog.note.text())
+            self.storage.record_payment(
+                charge_id,
+                dialog.amount.value(),
+                dialog.formatted_note(),
+                paid_at=dialog.paid_at_iso(),
+            )
             self.refresh()
 
     @guarded
@@ -944,15 +1131,18 @@ class TuitionPage(Page):
         if dialog.changed:
             self.refresh()
 
+
 class MainWindow(QMainWindow):
     NAV_ITEMS = [("Tổng quan", "⊞"), ("Học sinh", "♟"), ("Lớp học", "▦"), ("Điểm danh", "✔"), ("Học phí", "₫")]
 
-    @guarded
     def __init__(self, storage):
         super().__init__()
         self.storage = storage
-        self.storage.ensure_month_charges(date.today().strftime("%Y-%m"))
-        self.setWindowTitle("Lớp học nhỏ · Quản lý tuyển sinh & lớp học")
+        try:
+            self.storage.ensure_month_charges(date.today().strftime("%Y-%m"))
+        except (ValueError, sqlite3.Error):
+            logging.exception("Không thể khởi tạo công nợ tháng hiện tại")
+        self.setWindowTitle("Lớp học nhỏ · Quản lý lớp học & học phí")
         self.resize(1240, 790)
         self.setMinimumSize(980, 640)
         root = QWidget()
@@ -968,9 +1158,9 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(260)
+        sidebar.setFixedWidth(215)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(18, 26, 18, 20)
+        side.setContentsMargins(16, 26, 16, 20)
         side.setSpacing(8)
 
         brand = QLabel("Lớp học nhỏ")
@@ -1036,11 +1226,7 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        try:
-            self.storage.backup_to(path)
-        except (OSError, ValueError) as error:
-            QMessageBox.critical(self, "Không thể sao lưu", str(error))
-            return
+        self.storage.backup_to(path)
         QMessageBox.information(self, "Đã sao lưu", f"Bản sao lưu đã được lưu tại:\n{path}")
 
 
@@ -1060,13 +1246,13 @@ QLabel {
 }
 #brand {
     color: #0f766e;
-    font-size: 26px;
+    font-size: 24px;
     font-weight: 800;
     padding: 0 6px;
 }
 #brandSub {
     color: #475569;
-    font-size: 14.5px;
+    font-size: 13.5px;
     font-weight: 500;
     padding: 2px 6px 0 6px;
 }

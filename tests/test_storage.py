@@ -19,10 +19,10 @@ class StorageTests(unittest.TestCase):
         self.backup_path.unlink(missing_ok=True)
 
     def test_student_create_search_update_and_delete(self):
-        student_id = self.db.add_student("  An Nguyễn ", "0901", "Chị An", "Toán")
+        student_id = self.db.add_student("  An Nguyễn ", "0901234567", "Chị An", "Toán")
         self.assertEqual(self.db.students("0901")[0]["name"], "An Nguyễn")
-        self.db.update_student(student_id, phone="0902", active=0)
-        self.assertEqual(self.db.students()[0]["phone"], "0902")
+        self.db.update_student(student_id, phone="09028787878", active=0)
+        self.assertEqual(self.db.students()[0]["phone"], "09028787878")
         self.assertEqual(self.db.students(active_only=True), [])
         self.db.delete_student(student_id)
         self.assertEqual(self.db.students(), [])
@@ -75,7 +75,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.db.classes(active_only=True), [])
 
     def test_database_backup_preserves_records(self):
-        self.db.add_student("Hà", "0912")
+        self.db.add_student("Hà", "0912345678")
         self.db.backup_to(self.backup_path)
         restored = Storage(self.backup_path)
         self.assertEqual(restored.students()[0]["name"], "Hà")
@@ -186,9 +186,9 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(attendance_count, 0)
 
     def test_vietnamese_search_sort_and_wildcard_escape(self):
-        self.db.add_student("Đức Anh", "0901", "Anh Hùng")
-        self.db.add_student("Nguyễn Văn Bình", "0902", "Chị Lan")
-        self.db.add_student("Ân Trần", "0903", "Cô Mai")
+        self.db.add_student("Đức Anh", "0901234561", "Anh Hùng")
+        self.db.add_student("Nguyễn Văn Bình", "0901234562", "Chị Lan")
+        self.db.add_student("Ân Trần", "0901234563", "Cô Mai")
 
         # Tìm không dấu, có dấu, chữ đ/Đ và chữ hoa/thường
         self.assertEqual([s["name"] for s in self.db.students("duc")], ["Đức Anh"])
@@ -259,7 +259,7 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(self.db.get_charge(999))
 
         month = date.today().strftime("%Y-%m")
-        sid = self.db.add_student("Vy", "0905")
+        sid = self.db.add_student("Vy", "0905123456")
         cid = self.db.add_class("Sinh 12", "Sinh học", monthly_fee=450_000)
         self.db.enroll_student(sid, cid)
         self.db.ensure_month_charges(month)
@@ -291,5 +291,27 @@ class StorageTests(unittest.TestCase):
             self.db.update_student(sid, name="Hùng Đã Đổi", class_ids=[c1, 9999])
         self.assertEqual(self.db.get_student(sid)["name"], "Hùng")
         self.assertEqual(self.db.student_class_ids(sid), [c1])
+
+    def test_phone_validation_duplicate_student_and_dynamic_class_names(self):
+        with self.assertRaises(ValueError):
+            self.db.add_student("Nam", "abc-khong-hop-le")
+        with self.assertRaises(ValueError):
+            self.db.add_student("Nam", "123")
+
+        cid = self.db.add_class("Toán 11A", "Toán")
+        sid = self.db.add_student("Lê Minh", "0905 123 456", class_ids=[cid])
+
+        # Trùng tên (không phân biệt dấu) và trùng số điện thoại
+        with self.assertRaises(ValueError):
+            self.db.add_student("le minh", "0905123456")
+
+        # Đổi tên lớp -> dữ liệu lớp của học sinh tự cập nhật theo enrollments
+        self.db.update_class(cid, name="Toán 11 Nâng Cao")
+        self.assertEqual(self.db.get_student(sid)["enrolled_classes"], "Toán 11 Nâng Cao")
+
+        # Chặn điểm danh ngày tương lai
+        tomorrow = date.fromordinal(date.today().toordinal() + 1).isoformat()
+        with self.assertRaises(ValueError):
+            self.db.save_attendance(cid, tomorrow, [{"student_id": sid, "status": "present"}])
 if __name__ == "__main__":
     unittest.main()
