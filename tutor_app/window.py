@@ -25,10 +25,28 @@ from PySide6.QtWidgets import (
 
 from .dialogs import ClassDialog, PaymentDialog, PaymentHistoryDialog, RosterDialog, StudentDialog
 
-
+import functools
+import logging
+import sqlite3
+from datetime import date
 def money(value):
     return f"{int(value or 0):,} đ"
+def guarded(method):
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except ValueError as error:
+            QMessageBox.warning(self, "Không thể thực hiện", str(error))
+        except (sqlite3.Error, OSError):
+            logging.exception("Lỗi CSDL/tệp trong %s", method.__name__)
+            QMessageBox.critical(
+                self,
+                "Lỗi cơ sở dữ liệu",
+                "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.",
+            )
 
+    return wrapper
 
 def make_table(headers):
     table = QTableWidget(0, len(headers))
@@ -440,6 +458,7 @@ class StudentsPage(Page):
             self.table.selectRow(restore_row)
         self.update_drawer()
 
+    @guarded
     def add_student(self):
         dialog = StudentDialog(self, storage=self.storage)
         if dialog.exec() == StudentDialog.DialogCode.Accepted:
@@ -450,6 +469,7 @@ class StudentsPage(Page):
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
 
+    @guarded
     def edit_student(self, *_):
         student_id = self.selected()
         if student_id is None:
@@ -466,6 +486,7 @@ class StudentsPage(Page):
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
 
+    @guarded
     def toggle_student(self):
         student_id = self.selected()
         if student_id is not None:
@@ -531,6 +552,7 @@ class ClassesPage(Page):
         row = self.table.currentRow()
         return self.table.item(row, 0) if row >= 0 else None
 
+    @guarded
     def add_class(self):
         dialog = ClassDialog(self, storage=self.storage)
         if dialog.exec() == ClassDialog.DialogCode.Accepted:
@@ -540,6 +562,7 @@ class ClassesPage(Page):
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
 
+    @guarded
     def edit_class(self, *_):
         item = self.selected()
         if not item:
@@ -556,6 +579,7 @@ class ClassesPage(Page):
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
 
+    @guarded
     def toggle_class(self):
         item = self.selected()
         if item:
@@ -565,6 +589,8 @@ class ClassesPage(Page):
                 self.refresh()
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể đổi trạng thái", str(error))
+
+    @guarded
     def manage_roster(self):
         item = self.selected()
         if item:
@@ -780,6 +806,7 @@ class AttendancePage(Page):
             self.table.setCellWidget(row, 3, note_holder)
         self.update_summary_cards()
 
+    @guarded
     def save(self):
         class_id = self.class_select.currentData()
         if class_id is None:
@@ -883,6 +910,7 @@ class TuitionPage(Page):
         self.history_button.setEnabled(bool(records))
         self.collect_button.setEnabled(any(record["remaining"] > 0 for record in records))
 
+    @guarded
     def generate_charges(self):
         mk = self.month_key()
         try:
@@ -897,6 +925,7 @@ class TuitionPage(Page):
         else:
             QMessageBox.information(self, "Đã cập nhật", f"Tất cả học sinh đang học trong tháng {label} đều đã có công nợ.")
 
+    @guarded
     def collect(self):
         row = self.table.currentRow()
         if row < 0:
@@ -914,6 +943,7 @@ class TuitionPage(Page):
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
 
+    @guarded
     def show_history(self, *_):
         row = self.table.currentRow()
         if row < 0:
@@ -932,6 +962,7 @@ class TuitionPage(Page):
 class MainWindow(QMainWindow):
     NAV_ITEMS = [("Tổng quan", "⊞"), ("Học sinh", "♟"), ("Lớp học", "▦"), ("Điểm danh", "✔"), ("Học phí", "₫")]
 
+    @guarded
     def __init__(self, storage):
         super().__init__()
         self.storage = storage
@@ -1013,6 +1044,7 @@ class MainWindow(QMainWindow):
             button.setChecked(button_index == index)
         self.pages[index].refresh()
 
+    @guarded
     def backup_database(self):
         path, _ = QFileDialog.getSaveFileName(
             self, "Sao lưu dữ liệu", "lop_hoc_nho_backup.sqlite3", "SQLite database (*.sqlite3 *.db)"

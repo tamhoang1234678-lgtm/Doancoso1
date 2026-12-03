@@ -70,6 +70,16 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(classes.table.rowCount(), 1)
         self.assertEqual(classes.table.item(0, 0).text(), "Anh 7B")
 
+    def test_guarded_catches_sqlite_errors_without_crashing(self):
+        bad_file = Path.cwd() / ".tutor_app_not_a_db.txt"
+        bad_file.write_text("day khong phai file sqlite", encoding="utf-8")
+        try:
+            with patch("tutor_app.window.QFileDialog.getSaveFileName", return_value=(str(bad_file), "")), \
+                    patch("tutor_app.window.QMessageBox.critical") as mock_critical:
+                self.window.backup_database()
+                mock_critical.assert_called_once()
+        finally:
+            bad_file.unlink(missing_ok=True)
 
 if __name__ == "__main__":
     unittest.main()

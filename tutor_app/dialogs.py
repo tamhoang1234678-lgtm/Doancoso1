@@ -28,7 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from .schedule import DAY_CODES, format_schedule, overlaps, parse_schedule
-
+import logging
+import sqlite3
 
 def _fmt_minutes(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
@@ -482,12 +483,21 @@ class RosterDialog(QDialog):
                 self.refresh()
             except ValueError as error:
                 QMessageBox.warning(self, "Trùng lịch học", str(error))
+            except sqlite3.Error:
+                logging.exception("Lỗi CSDL khi thêm học sinh vào lớp")
+                QMessageBox.critical(self, "Lỗi cơ sở dữ liệu",
+                                     "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
 
     def remove_student(self):
         item = self.enrolled.currentItem()
         if item:
-            self.storage.remove_enrollment(item.data(256), self.class_id)
-            self.refresh()
+            try:
+                self.storage.remove_enrollment(item.data(256), self.class_id)
+                self.refresh()
+            except (ValueError, sqlite3.Error):
+                logging.exception("Lỗi CSDL khi xóa học sinh khỏi lớp")
+                QMessageBox.critical(self, "Lỗi cơ sở dữ liệu",
+                                     "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
 
 
 class PaymentDialog(QDialog):
@@ -634,3 +644,6 @@ class PaymentHistoryDialog(QDialog):
             self.reload()
         except ValueError as error:
             QMessageBox.warning(self, "Không thể hủy", str(error))
+        except sqlite3.Error:
+            logging.exception("Lỗi CSDL khi hủy khoản thu")
+            QMessageBox.critical(self, "Lỗi cơ sở dữ liệu", "Không thể ghi dữ liệu. Chi tiết đã được lưu vào nhật ký.")
