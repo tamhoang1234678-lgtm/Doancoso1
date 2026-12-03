@@ -183,5 +183,32 @@ class StorageTests(unittest.TestCase):
             attendance_count = conn.execute("SELECT COUNT(*) FROM attendance").fetchone()[0]
         self.assertEqual(session_count, 0)
         self.assertEqual(attendance_count, 0)
+
+    def test_vietnamese_search_sort_and_wildcard_escape(self):
+        self.db.add_student("Đức Anh", "0901", "Anh Hùng")
+        self.db.add_student("Nguyễn Văn Bình", "0902", "Chị Lan")
+        self.db.add_student("Ân Trần", "0903", "Cô Mai")
+
+        # Tìm không dấu, có dấu, chữ đ/Đ và chữ hoa/thường
+        self.assertEqual([s["name"] for s in self.db.students("duc")], ["Đức Anh"])
+        self.assertEqual([s["name"] for s in self.db.students("ĐỨC")], ["Đức Anh"])
+        self.assertEqual([s["name"] for s in self.db.students("nguyen")], ["Nguyễn Văn Bình"])
+        # "ân" sau khi bỏ dấu thành "an" nên khớp cả Ân, Anh, Văn
+        self.assertEqual(
+            [s["name"] for s in self.db.students("ân")],
+            ["Ân Trần", "Đức Anh", "Nguyễn Văn Bình"],
+        )
+        self.assertEqual([s["name"] for s in self.db.students("ân trần")], ["Ân Trần"])
+        self.assertEqual([s["name"] for s in self.db.students("an tran")], ["Ân Trần"])
+
+        # Ký tự đặc biệt % và _ không khớp toàn bộ bảng
+        self.assertEqual(self.db.students("%"), [])
+        self.assertEqual(self.db.students("_"), [])
+
+        # Sắp xếp đúng thứ tự A -> D -> N thay vì đẩy Đ xuống cuối
+        self.assertEqual(
+            [s["name"] for s in self.db.students()],
+            ["Ân Trần", "Đức Anh", "Nguyễn Văn Bình"],
+        )
 if __name__ == "__main__":
     unittest.main()

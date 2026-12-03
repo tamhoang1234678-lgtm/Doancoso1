@@ -1,7 +1,7 @@
 """Local SQLite storage for the tutoring-class desktop app."""
 
 from __future__ import annotations
-
+import unicodedata
 import os
 import re
 import shutil
@@ -50,7 +50,10 @@ def default_database_path() -> Path:
     root.mkdir(parents=True, exist_ok=True)
     return create_user_database_copy(root / "lop_hoc_nho.sqlite3")
 
-
+def fold(text: Any) -> str:
+    raw = "" if text is None else str(text)
+    normalized = unicodedata.normalize("NFD", raw.replace("đ", "d").replace("Đ", "D"))
+    return "".join(ch for ch in normalized if not unicodedata.combining(ch)).casefold()
 class Storage:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path else default_database_path()
@@ -61,6 +64,7 @@ class Storage:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.create_function("fold", 1, fold, deterministic=True)
         return connection
 
     @contextmanager
@@ -253,15 +257,22 @@ class Storage:
 
     # Student records
     def students(self, search: str = "", active_only: bool = False) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM students WHERE (name LIKE ? OR phone LIKE ? OR guardian LIKE ?)"
-        term = f"%{search.strip()}%"
-        params: list[Any] = [term, term, term]
+        sql = (
+            "SELECT * FROM students "
+            "WHERE fold(name || ' ' || phone || ' ' || guardian) LIKE ? ESCAPE '\\'"
+        )
+        needle = (
+            fold(search.strip())
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        params: list[Any] = [f"%{needle}%"]
         if active_only:
             sql += " AND active = 1"
-        sql += " ORDER BY active DESC, name COLLATE NOCASE"
+        sql += " ORDER BY active DESC, fold(name)"
         with self.session() as db:
             return [dict(row) for row in db.execute(sql, params)]
-
     def add_student(self, name: str, phone: str = "", guardian: str = "", subject_note: str = "", notes: str = "") -> int:
         if not name.strip():
             raise ValueError("Tên học sinh không được để trống.")
@@ -302,7 +313,7 @@ class Storage:
                  LEFT JOIN students s ON s.id = e.student_id AND s.active = 1"""
         if active_only:
             sql += " WHERE c.active = 1"
-        sql += " GROUP BY c.id ORDER BY c.active DESC, c.name COLLATE NOCASE"
+        sql += " GROUP BY c.id ORDER BY c.active DESC, fold(c.name)"
         with self.session() as db:
             return [dict(row) for row in db.execute(sql)]
 
@@ -396,7 +407,7 @@ class Storage:
         with self.session() as db:
             return [dict(row) for row in db.execute(
                 """SELECT s.* FROM students s JOIN enrollments e ON e.student_id = s.id
-                   WHERE e.class_id = ? ORDER BY s.name COLLATE NOCASE""", (class_id,)
+                   WHERE e.class_id = ? ORDER BY fold(s.name)""", (class_id,)
             )]
 
     def available_students(self, class_id: int) -> list[dict[str, Any]]:
@@ -404,7 +415,7 @@ class Storage:
             return [dict(row) for row in db.execute(
                 """SELECT s.* FROM students s WHERE s.active = 1 AND NOT EXISTS
                    (SELECT 1 FROM enrollments e WHERE e.student_id = s.id AND e.class_id = ?)
-                   ORDER BY s.name COLLATE NOCASE""", (class_id,)
+                   ORDER BY fold(s.name)""", (class_id,)
             )]
 
     def find_student_conflicts(self, student_id: int, class_ids: list[int] | set[int]) -> list[str]:
@@ -473,14 +484,13 @@ class Storage:
 
     # Attendance
     def attendance_roster(self, class_id: int, session_date: str) -> list[dict[str, Any]]:
-        """Chỉ đọc. Giữ lịch sử điểm danh cũ kể cả khi học sinh đã rút khỏi lớp."""
         try:
             date.fromisoformat(session_date)
         except ValueError as exc:
             raise ValueError("Ngày điểm danh không hợp lệ (định dạng YYYY-MM-DD).") from exc
 
         with self.session() as db:
-            return [dict(row) for row in db.execute(
+            rows = [dict(row) for row in db.execute(
                 """SELECT s.id AS student_id, s.name, s.phone,
                           COALESCE(a.status, 'present') AS status,
                           COALESCE(a.note, '') AS note
@@ -498,11 +508,11 @@ class Storage:
                    FROM sessions se
                    JOIN attendance a ON a.session_id = se.id
                    JOIN students s ON s.id = a.student_id
-                   WHERE se.class_id = ? AND se.session_date = ?
-
-                   ORDER BY name COLLATE NOCASE""",
+                   WHERE se.class_id = ? AND se.session_date = ?""",
                 (session_date, class_id, class_id, session_date),
             )]
+            rows.sort(key=lambda r: fold(r["name"]))
+            return rows
 
     def save_attendance(self, class_id: int, session_date: str, records: list[dict[str, Any]]) -> None:
         try:
@@ -596,7 +606,7 @@ class Storage:
                    MAX(tc.amount - tc.paid, 0) AS remaining
                    FROM tuition_charges tc JOIN students s ON s.id = tc.student_id
                    JOIN classes c ON c.id = tc.class_id WHERE tc.month = ?
-                   ORDER BY remaining DESC, s.name COLLATE NOCASE""", (month,)
+                   ORDER BY remaining DESC, fold(s.name)""", (month,)
             )]
 
     def record_payment(self, charge_id: int, amount: int, note: str = "") -> None:
@@ -677,3 +687,4 @@ class Storage:
             finally:
                 backup.close()
         return destination
+
