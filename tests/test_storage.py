@@ -113,5 +113,59 @@ class StorageTests(unittest.TestCase):
             self.db.delete_student(student_id)
         with self.assertRaises(ValueError):
             self.db.delete_class(class_id)
+
+    def test_payment_history_and_void_payment(self):
+        month = date.today().strftime("%Y-%m")
+        student_id = self.db.add_student("Minh")
+        class_id = self.db.add_class("Hóa 11", "Hóa học", monthly_fee=500_000)
+        self.db.enroll_student(student_id, class_id)
+        self.db.ensure_month_charges(month)
+
+        charge = self.db.tuition_rows(month)[0]
+        self.db.record_payment(charge["id"], 300_000, "Thu nhầm 300k")
+        history = self.db.payments_for_charge(charge["id"])
+        self.assertEqual(len(history), 1)
+        self.assertIsNone(history[0]["voided_at"])
+
+        self.db.void_payment(history[0]["id"])
+        updated_charge = self.db.tuition_rows(month)[0]
+        self.assertEqual(updated_charge["paid"], 0)
+        self.assertEqual(updated_charge["remaining"], 500_000)
+        self.assertIsNotNone(self.db.payments_for_charge(charge["id"])[0]["voided_at"])
+
+        with self.assertRaises(ValueError):
+            self.db.void_payment(history[0]["id"])
+
+    def test_schedule_conflicts_for_classes_and_students(self):
+        self.db.add_class("Toán 8A", "Toán", teacher="Cô Lan", location="P.101", schedule="T2, T4 · 18:00 - 19:30")
+
+        # Trùng phòng và giáo viên khi tạo lớp mới
+        with self.assertRaises(ValueError):
+            self.db.add_class("Toán 8B", "Toán", teacher="Cô Lan", location="P.102", schedule="T4 · 19:00 - 20:00")
+        with self.assertRaises(ValueError):
+            self.db.add_class("Lý 8A", "Vật lý", teacher="Thầy Nam", location="P.101", schedule="T2 · 18:30 - 19:30")
+
+        # Tạo lớp đóng cùng giờ rồi mở lại -> phải chặn
+        closed_id = self.db.add_class("Văn 8A", "Ngữ văn", teacher="Thầy Hùng", location="P.201",
+                                      schedule="T2 · 18:00 - 19:00")
+        self.db.update_class(closed_id, active=0)
+        self.db.add_class("Văn 8B", "Ngữ văn", teacher="Thầy Hùng", location="P.202", schedule="T2 · 18:00 - 19:00")
+        with self.assertRaises(ValueError):
+            self.db.update_class(closed_id, active=1)
+
+        # Học sinh xếp vào 2 lớp trùng giờ -> chặn cả enroll_student lẫn set_student_classes
+        c1 = self.db.classes(active_only=True)[0]["id"]
+        c_conflict = self.db.add_class("Anh 8A", "Tiếng Anh", teacher="Cô Mai", location="P.301",
+                                       schedule="T2 · 18:30 - 20:00")
+        s1 = self.db.add_student("Tuấn")
+        self.db.enroll_student(s1, c1)
+        with self.assertRaises(ValueError):
+            self.db.enroll_student(s1, c_conflict)
+        with self.assertRaises(ValueError):
+            self.db.set_student_classes(s1, [c1, c_conflict])
+
+        # Overview lọc đúng thứ qua parse_schedule
+        ov = self.db.overview(date.today().strftime("%Y-%m"), "T2")
+        self.assertTrue(any(c["name"] == "Toán 8A" for c in ov["classes_today"]))
 if __name__ == "__main__":
     unittest.main()

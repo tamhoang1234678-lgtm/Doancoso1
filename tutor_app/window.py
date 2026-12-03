@@ -1,6 +1,6 @@
 from datetime import date
+
 from PySide6.QtCore import QDate, QEvent, QRectF, Qt
-from PySide6.QtCore import Qt, QDate, QRectF
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -20,14 +21,14 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
-    QMenu,
 )
 
-from .dialogs import ClassDialog, PaymentDialog, RosterDialog, StudentDialog
+from .dialogs import ClassDialog, PaymentDialog, PaymentHistoryDialog, RosterDialog, StudentDialog
 
 
 def money(value):
     return f"{int(value or 0):,} đ"
+
 
 def make_table(headers):
     table = QTableWidget(0, len(headers))
@@ -464,6 +465,7 @@ class StudentsPage(Page):
                 self.refresh()
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
+
     def toggle_student(self):
         student_id = self.selected()
         if student_id is not None:
@@ -558,9 +560,11 @@ class ClassesPage(Page):
         item = self.selected()
         if item:
             record = next(r for r in self.storage.classes() if r["id"] == item.data(Qt.ItemDataRole.UserRole))
-            self.storage.update_class(record["id"], active=0 if record["active"] else 1)
-            self.refresh()
-
+            try:
+                self.storage.update_class(record["id"], active=0 if record["active"] else 1)
+                self.refresh()
+            except ValueError as error:
+                QMessageBox.warning(self, "Không thể đổi trạng thái", str(error))
     def manage_roster(self):
         item = self.selected()
         if item:
@@ -791,6 +795,8 @@ class AttendancePage(Page):
             })
         self.storage.save_attendance(class_id, self.day.date().toString("yyyy-MM-dd"), records)
         QMessageBox.information(self, "Đã lưu", "Bảng điểm danh đã được cập nhật thành công.")
+
+
 class TuitionPage(Page):
     def __init__(self, storage):
         super().__init__("Học phí", "Quản lý công nợ học phí và ghi nhận thanh toán theo tháng.")
@@ -811,6 +817,9 @@ class TuitionPage(Page):
         self.month.setMinimumWidth(140)
         self.month.dateChanged.connect(self.refresh)
 
+        self.history_button = QPushButton("Lịch sử thu")
+        self.history_button.clicked.connect(self.show_history)
+
         self.generate_button = QPushButton("Lập công nợ tháng này")
         self.generate_button.clicked.connect(self.generate_charges)
 
@@ -821,6 +830,7 @@ class TuitionPage(Page):
         toolbar.addWidget(lbl_month)
         toolbar.addWidget(self.month)
         toolbar.addStretch(1)
+        toolbar.addWidget(self.history_button)
         toolbar.addWidget(self.generate_button)
         toolbar.addWidget(self.collect_button)
         self.layout.addWidget(toolbar_card)
@@ -837,6 +847,7 @@ class TuitionPage(Page):
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Học sinh", "Lớp học", "Mức học phí", "Đã đóng", "Còn thiếu", "Trạng thái"])
+        self.table.doubleClicked.connect(self.show_history)
         table_layout.addWidget(self.table)
         self.layout.addWidget(table_card, 1)
         self.refresh()
@@ -869,6 +880,7 @@ class TuitionPage(Page):
         self.cards[0].setText(money(total_due))
         self.cards[1].setText(money(total_paid))
         self.cards[2].setText(money(total_remaining))
+        self.history_button.setEnabled(bool(records))
         self.collect_button.setEnabled(any(record["remaining"] > 0 for record in records))
 
     def generate_charges(self):
@@ -901,6 +913,21 @@ class TuitionPage(Page):
                 self.refresh()
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
+
+    def show_history(self, *_):
+        row = self.table.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Chọn học sinh", "Hãy chọn một dòng học phí để xem lịch sử thu.")
+            return
+        charge_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        record = next((item for item in self.storage.tuition_rows(self.month_key()) if item["id"] == charge_id), None)
+        if not record:
+            return
+        dialog = PaymentHistoryDialog(self.storage, record, self)
+        dialog.exec()
+        if dialog.changed:
+            self.refresh()
+
 
 class MainWindow(QMainWindow):
     NAV_ITEMS = [("Tổng quan", "⊞"), ("Học sinh", "♟"), ("Lớp học", "▦"), ("Điểm danh", "✔"), ("Học phí", "₫")]

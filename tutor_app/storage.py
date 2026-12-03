@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import sys
-import re
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .schedule import overlaps, parse_schedule, validate_slot
 
 TEMPLATE_FILENAME = "lop_hoc_nho_mau.sqlite3"
 
@@ -126,29 +127,33 @@ class Storage:
                     student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
                     class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
                     month TEXT NOT NULL,
-                    amount INTEGER NOT NULL,
-                    paid INTEGER NOT NULL DEFAULT 0,
+                    amount INTEGER NOT NULL CHECK (amount >= 0),
+                    paid INTEGER NOT NULL DEFAULT 0 CHECK (paid >= 0 AND paid <= amount),
                     UNIQUE(student_id, class_id, month)
                 );
                 CREATE TABLE IF NOT EXISTS payments (
                     id INTEGER PRIMARY KEY,
                     charge_id INTEGER NOT NULL REFERENCES tuition_charges(id) ON DELETE RESTRICT,
-                    amount INTEGER NOT NULL,
+                    amount INTEGER NOT NULL CHECK (amount > 0),
                     paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    note TEXT NOT NULL DEFAULT ''
+                    note TEXT NOT NULL DEFAULT '',
+                    voided_at TEXT DEFAULT NULL
                 );
                 """
             )
         self._migrate_if_needed()
 
     def _migrate_if_needed(self) -> None:
-        """Upgrade legacy databases from ON DELETE CASCADE to ON DELETE RESTRICT."""
+        """Upgrade legacy databases to v2 (RESTRICT FKs, CHECK constraints, voided_at)."""
         db = sqlite3.connect(self.path)
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version >= 1:
+            if version >= 2:
                 return
 
+            has_voided_at = any(
+                row[1] == "voided_at" for row in db.execute("PRAGMA table_info(payments)")
+            )
             schemas = {
                 row[0]: (row[1] or "")
                 for row in db.execute(
@@ -157,7 +162,9 @@ class Storage:
                 )
             }
             needs_rebuild = (
-                "ON DELETE CASCADE" in schemas.get("sessions", "")
+                not has_voided_at
+                or "CHECK" not in schemas.get("tuition_charges", "")
+                or "ON DELETE CASCADE" in schemas.get("sessions", "")
                 or "students(id) ON DELETE CASCADE" in schemas.get("attendance", "")
                 or "ON DELETE CASCADE" in schemas.get("tuition_charges", "")
                 or "ON DELETE CASCADE" in schemas.get("payments", "")
@@ -165,7 +172,7 @@ class Storage:
 
             if not needs_rebuild:
                 with db:
-                    db.execute("PRAGMA user_version = 1")
+                    db.execute("PRAGMA user_version = 2")
                 return
 
             db.execute("PRAGMA foreign_keys = OFF")
@@ -199,8 +206,8 @@ class Storage:
                         student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
                         class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
                         month TEXT NOT NULL,
-                        amount INTEGER NOT NULL,
-                        paid INTEGER NOT NULL DEFAULT 0,
+                        amount INTEGER NOT NULL CHECK (amount >= 0),
+                        paid INTEGER NOT NULL DEFAULT 0 CHECK (paid >= 0 AND paid <= amount),
                         UNIQUE(student_id, class_id, month)
                     )"""
                 )
@@ -208,16 +215,30 @@ class Storage:
                     """CREATE TABLE payments (
                         id INTEGER PRIMARY KEY,
                         charge_id INTEGER NOT NULL REFERENCES tuition_charges(id) ON DELETE RESTRICT,
-                        amount INTEGER NOT NULL,
+                        amount INTEGER NOT NULL CHECK (amount > 0),
                         paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        note TEXT NOT NULL DEFAULT ''
+                        note TEXT NOT NULL DEFAULT '',
+                        voided_at TEXT DEFAULT NULL
                     )"""
                 )
 
-                db.execute("INSERT INTO sessions(id, class_id, session_date) SELECT id, class_id, session_date FROM _old_sessions")
-                db.execute("INSERT INTO attendance(id, session_id, student_id, status, note) SELECT id, session_id, student_id, status, note FROM _old_attendance")
-                db.execute("INSERT INTO tuition_charges(id, student_id, class_id, month, amount, paid) SELECT id, student_id, class_id, month, amount, paid FROM _old_tuition_charges")
-                db.execute("INSERT INTO payments(id, charge_id, amount, paid_at, note) SELECT id, charge_id, amount, paid_at, note FROM _old_payments")
+                db.execute(
+                    "INSERT INTO sessions(id, class_id, session_date) SELECT id, class_id, session_date FROM _old_sessions"
+                )
+                db.execute(
+                    "INSERT INTO attendance(id, session_id, student_id, status, note) SELECT id, session_id, student_id, status, note FROM _old_attendance"
+                )
+                db.execute(
+                    "INSERT INTO tuition_charges(id, student_id, class_id, month, amount, paid) SELECT id, student_id, class_id, month, amount, paid FROM _old_tuition_charges"
+                )
+                if has_voided_at:
+                    db.execute(
+                        "INSERT INTO payments(id, charge_id, amount, paid_at, note, voided_at) SELECT id, charge_id, amount, paid_at, note, voided_at FROM _old_payments"
+                    )
+                else:
+                    db.execute(
+                        "INSERT INTO payments(id, charge_id, amount, paid_at, note) SELECT id, charge_id, amount, paid_at, note FROM _old_payments"
+                    )
 
                 db.execute("DROP TABLE _old_payments")
                 db.execute("DROP TABLE _old_tuition_charges")
@@ -226,7 +247,7 @@ class Storage:
 
                 if db.execute("PRAGMA foreign_key_check").fetchall():
                     raise RuntimeError("Lỗi toàn vẹn khóa ngoại khi nâng cấp cơ sở dữ liệu.")
-                db.execute("PRAGMA user_version = 1")
+                db.execute("PRAGMA user_version = 2")
         finally:
             db.close()
 
@@ -285,11 +306,41 @@ class Storage:
         with self.session() as db:
             return [dict(row) for row in db.execute(sql)]
 
+    def get_class(self, class_id: int) -> dict[str, Any] | None:
+        with self.session() as db:
+            row = db.execute("SELECT * FROM classes WHERE id = ?", (class_id,)).fetchone()
+            return dict(row) if row else None
+
+    def find_class_conflicts(
+        self,
+        schedule: str,
+        *,
+        location: str = "",
+        teacher: str = "",
+        exclude_id: int | None = None,
+    ) -> list[str]:
+        new_slot = parse_schedule(schedule)
+        validate_slot(new_slot)
+        loc = (location or "").strip().casefold()
+        tea = (teacher or "").strip().casefold()
+        problems: list[str] = []
+        for c in self.classes(active_only=True):
+            if c["id"] == exclude_id or not overlaps(new_slot, parse_schedule(c["schedule"])):
+                continue
+            if loc and loc == (c["location"] or "").strip().casefold():
+                problems.append(f"Trùng phòng '{c['location']}' với lớp '{c['name']}' ({c['schedule']}).")
+            if tea and tea == (c["teacher"] or "").strip().casefold():
+                problems.append(f"Trùng giáo viên '{c['teacher']}' với lớp '{c['name']}' ({c['schedule']}).")
+        return problems
+
     def add_class(self, name: str, subject: str, grade: str = "", teacher: str = "", location: str = "", schedule: str = "", monthly_fee: int = 0) -> int:
         if not name.strip() or not subject.strip():
             raise ValueError("Tên lớp và môn học không được để trống.")
         if monthly_fee < 0:
             raise ValueError("Học phí không được âm.")
+        problems = self.find_class_conflicts(schedule, location=location, teacher=teacher)
+        if problems:
+            raise ValueError("\n".join(problems))
         with self.session() as db:
             cur = db.execute(
                 "INSERT INTO classes(name, subject, grade, teacher, location, schedule, monthly_fee) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -306,10 +357,30 @@ class Storage:
             raise ValueError("Môn học không được để trống.")
         if "monthly_fee" in values and values["monthly_fee"] < 0:
             raise ValueError("Học phí không được âm.")
-        if values:
-            columns = ", ".join(f"{key} = ?" for key in values)
-            with self.session() as db:
-                db.execute(f"UPDATE classes SET {columns} WHERE id = ?", (*values.values(), class_id))
+        if not values:
+            return
+
+        current = self.get_class(class_id)
+        if current is None:
+            raise ValueError("Không tìm thấy lớp học.")
+
+        if values.keys() & {"schedule", "location", "teacher", "active"}:
+            merged = {**current, **values}
+            validate_slot(parse_schedule(merged["schedule"]))
+            if merged["active"]:
+                problems = self.find_class_conflicts(
+                    merged["schedule"],
+                    location=merged["location"],
+                    teacher=merged["teacher"],
+                    exclude_id=class_id,
+                )
+                if problems:
+                    raise ValueError("\n".join(problems))
+
+        columns = ", ".join(f"{key} = ?" for key in values)
+        with self.session() as db:
+            db.execute(f"UPDATE classes SET {columns} WHERE id = ?", (*values.values(), class_id))
+
     def delete_class(self, class_id: int) -> None:
         with self.session() as db:
             used = db.execute(
@@ -320,6 +391,7 @@ class Storage:
             if used:
                 raise ValueError("Lớp đã có điểm danh hoặc công nợ, không thể xóa. Hãy dùng chức năng 'Đóng lớp'.")
             db.execute("DELETE FROM classes WHERE id = ?", (class_id,))
+
     def enrollment_students(self, class_id: int) -> list[dict[str, Any]]:
         with self.session() as db:
             return [dict(row) for row in db.execute(
@@ -335,7 +407,41 @@ class Storage:
                    ORDER BY s.name COLLATE NOCASE""", (class_id,)
             )]
 
+    def find_student_conflicts(self, student_id: int, class_ids: list[int] | set[int]) -> list[str]:
+        current = set(self.student_class_ids(student_id))
+        target = {int(cid) for cid in class_ids}
+        new_ids = target - current
+        if not new_ids:
+            return []
+
+        active_map = {
+            int(c["id"]): c
+            for c in self.classes(active_only=True)
+            if int(c["id"]) in target
+        }
+        problems: list[str] = []
+        for new_id in sorted(new_ids):
+            c_new = active_map.get(new_id)
+            if not c_new:
+                continue
+            slot_new = parse_schedule(c_new["schedule"])
+            for other_id, c_other in active_map.items():
+                if other_id == new_id:
+                    continue
+                if other_id in new_ids and other_id < new_id:
+                    continue
+                if overlaps(slot_new, parse_schedule(c_other["schedule"])):
+                    problems.append(
+                        f"Trùng lịch học giữa lớp '{c_new['name']}' ({c_new['schedule']}) "
+                        f"và lớp '{c_other['name']}' ({c_other['schedule']})."
+                    )
+        return problems
+
     def enroll_student(self, student_id: int, class_id: int) -> None:
+        current = set(self.student_class_ids(student_id))
+        problems = self.find_student_conflicts(student_id, current | {int(class_id)})
+        if problems:
+            raise ValueError("\n".join(problems))
         with self.session() as db:
             db.execute("INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)", (student_id, class_id))
 
@@ -351,7 +457,10 @@ class Storage:
             return [int(row["class_id"]) for row in rows]
 
     def set_student_classes(self, student_id: int, class_ids: list[int]) -> None:
-        target = set(class_ids)
+        target = {int(cid) for cid in class_ids}
+        problems = self.find_student_conflicts(student_id, target)
+        if problems:
+            raise ValueError("\n".join(problems))
         with self.session() as db:
             current = {
                 int(row["class_id"])
@@ -362,8 +471,7 @@ class Storage:
             for cid in target - current:
                 db.execute("INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)", (student_id, cid))
 
-        # Attendance
-
+    # Attendance
     def attendance_roster(self, class_id: int, session_date: str) -> list[dict[str, Any]]:
         """Chỉ đọc. Giữ lịch sử điểm danh cũ kể cả khi học sinh đã rút khỏi lớp."""
         try:
@@ -490,6 +598,7 @@ class Storage:
                    JOIN classes c ON c.id = tc.class_id WHERE tc.month = ?
                    ORDER BY remaining DESC, s.name COLLATE NOCASE""", (month,)
             )]
+
     def record_payment(self, charge_id: int, amount: int, note: str = "") -> None:
         if amount <= 0:
             raise ValueError("Số tiền thu phải lớn hơn 0.")
@@ -503,6 +612,35 @@ class Storage:
             db.execute("INSERT INTO payments(charge_id, amount, note) VALUES (?, ?, ?)", (charge_id, amount, note.strip()))
             db.execute("UPDATE tuition_charges SET paid = paid + ? WHERE id = ?", (amount, charge_id))
 
+    def payments_for_charge(self, charge_id: int) -> list[dict[str, Any]]:
+        with self.session() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT id, charge_id, amount, paid_at, note, voided_at
+                   FROM payments
+                   WHERE charge_id = ?
+                   ORDER BY id DESC""",
+                (charge_id,),
+            )]
+
+    def void_payment(self, payment_id: int) -> None:
+        with self.session() as db:
+            row = db.execute(
+                "SELECT charge_id, amount, voided_at FROM payments WHERE id = ?",
+                (payment_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Không tìm thấy khoản thanh toán.")
+            if row["voided_at"] is not None:
+                raise ValueError("Khoản thanh toán này đã được hủy trước đó.")
+            db.execute(
+                "UPDATE payments SET voided_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (payment_id,),
+            )
+            db.execute(
+                "UPDATE tuition_charges SET paid = paid - ? WHERE id = ?",
+                (int(row["amount"]), int(row["charge_id"])),
+            )
+
     def overview(self, month: str, today: str) -> dict[str, Any]:
         if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
             raise ValueError("Tháng không hợp lệ (định dạng YYYY-MM).")
@@ -514,16 +652,18 @@ class Storage:
                    COALESCE((SELECT SUM(MAX(amount-paid, 0)) FROM tuition_charges WHERE month=?), 0) AS outstanding""",
                 (month, month),
             ).fetchone()
-            classes_today = [dict(row) for row in db.execute(
+            rows = [dict(row) for row in db.execute(
                 """SELECT c.id, c.name, c.subject, c.location, c.schedule, COUNT(s.id) AS student_count
                    FROM classes c
                    LEFT JOIN enrollments e ON e.class_id = c.id
                    LEFT JOIN students s ON s.id = e.student_id AND s.active = 1
-                   WHERE c.active = 1 AND c.schedule LIKE ?
-                   GROUP BY c.id ORDER BY c.schedule, c.name""",
-                (f"%{today}%",),
+                   WHERE c.active = 1
+                   GROUP BY c.id ORDER BY c.schedule, c.name"""
             )]
+            day_token = today.strip().upper()
+            classes_today = [r for r in rows if day_token in parse_schedule(r["schedule"]).days]
             return {**dict(stats), "classes_today": classes_today}
+
     def backup_to(self, destination: str | Path) -> Path:
         """Create a consistent copy of the current local database."""
         destination = Path(destination)

@@ -1,11 +1,14 @@
-from PySide6.QtCore import QEvent, Qt, QTime
+from PySide6.QtCore import QEvent, QTime, Qt
 from PySide6.QtGui import QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -16,11 +19,19 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionComboBox,
     QStylePainter,
+    QTableWidget,
+    QTableWidgetItem,
     QTextEdit,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
+
+from .schedule import DAY_CODES, format_schedule, overlaps, parse_schedule
+
+
+def _fmt_minutes(minutes: int) -> str:
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
 def style_dialog_buttons(buttons):
@@ -62,25 +73,6 @@ def add_aligned_row(form: QFormLayout, text: str, widget):
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
     form.addRow(label, widget)
-
-
-def parse_schedule(schedule_str: str):
-    """Tách chuỗi 'T2, T4 · 18:00 - 19:30' thành tập thứ và cặp QTime (bắt đầu, kết thúc)."""
-    if not schedule_str:
-        return set(), None, None
-    if "·" not in schedule_str:
-        days = {d.strip().upper() for d in schedule_str.split(",") if d.strip()}
-        return days, None, None
-    days_part, time_part = [p.strip() for p in schedule_str.split("·", 1)]
-    days = {d.strip().upper() for d in days_part.split(",") if d.strip()}
-    if "-" not in time_part:
-        return days, None, None
-    t1_str, t2_str = [t.strip() for t in time_part.split("-", 1)]
-    t1 = QTime.fromString(t1_str, "HH:mm")
-    t2 = QTime.fromString(t2_str, "HH:mm")
-    if not t1.isValid() or not t2.isValid():
-        return days, None, None
-    return days, t1, t2
 
 
 class MultiClassComboBox(QComboBox):
@@ -125,26 +117,29 @@ class MultiClassComboBox(QComboBox):
         cand = self.classes_by_id.get(candidate_id)
         if not cand:
             return None
-        cand_days, cand_start, cand_end = parse_schedule(cand.get("schedule") or "")
-        if not cand_days:
+        cand_slot = parse_schedule(cand.get("schedule") or "")
+        if not cand_slot.days:
             return None
 
         for other in self.selected_classes():
-            other_days, other_start, other_end = parse_schedule(other.get("schedule") or "")
-            common_days = cand_days & other_days
-            if not common_days:
+            other_slot = parse_schedule(other.get("schedule") or "")
+            if not overlaps(cand_slot, other_slot):
                 continue
-            days_text = ", ".join(sorted(common_days))
-            if cand_start and cand_end and other_start and other_end:
-                if cand_start < other_end and other_start < cand_end:
-                    t_cand = f"{cand_start.toString('HH:mm')} - {cand_end.toString('HH:mm')}"
-                    t_other = f"{other_start.toString('HH:mm')} - {other_end.toString('HH:mm')}"
-                    return (
-                        f"Lớp '{cand['name']}' ({days_text} · {t_cand}) bị trùng lịch học "
-                        f"với lớp '{other['name']}' ({days_text} · {t_other})."
-                    )
-            else:
-                return f"Lớp '{cand['name']}' bị trùng ngày học ({days_text}) với lớp '{other['name']}'."
+            common_days = [d for d in DAY_CODES if d in (cand_slot.days & other_slot.days)]
+            days_text = ", ".join(common_days)
+            if (
+                cand_slot.start is not None
+                and cand_slot.end is not None
+                and other_slot.start is not None
+                and other_slot.end is not None
+            ):
+                t_cand = f"{_fmt_minutes(cand_slot.start)} - {_fmt_minutes(cand_slot.end)}"
+                t_other = f"{_fmt_minutes(other_slot.start)} - {_fmt_minutes(other_slot.end)}"
+                return (
+                    f"Lớp '{cand['name']}' ({days_text} · {t_cand}) bị trùng lịch học "
+                    f"với lớp '{other['name']}' ({days_text} · {t_other})."
+                )
+            return f"Lớp '{cand['name']}' bị trùng ngày học ({days_text}) với lớp '{other['name']}'."
         return None
 
     def eventFilter(self, obj, event):
@@ -181,10 +176,13 @@ class MultiClassComboBox(QComboBox):
             painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
         finally:
             painter.end()
+
+
 class StudentDialog(QDialog):
     def __init__(self, parent=None, student=None, storage=None):
         super().__init__(parent)
         self.storage = storage
+        self.student = student
         self.existing_subject_note = (student["subject_note"] or "") if student else ""
         self.setWindowTitle("Cập nhật hồ sơ học sinh" if student else "Thêm học sinh mới")
         self.setMinimumWidth(560)
@@ -262,21 +260,14 @@ class StudentDialog(QDialog):
         if not self.name.text().strip():
             QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập họ và tên học sinh.")
             return
+        if self.storage:
+            student_id = self.student["id"] if self.student else 0
+            problems = self.storage.find_student_conflicts(student_id, self.selected_class_ids())
+            if problems:
+                QMessageBox.warning(self, "Trùng lịch học", "\n".join(problems))
+                return
         super().accept()
-def parse_schedule(schedule_str: str):
-    """Tách chuỗi 'T2, T4 · 18:00 - 19:30' thành tập thứ và cặp QTime (bắt đầu, kết thúc)."""
-    if not schedule_str or "·" not in schedule_str:
-        return set(), None, None
-    days_part, time_part = [p.strip() for p in schedule_str.split("·", 1)]
-    days = {d.strip().upper() for d in days_part.split(",") if d.strip()}
-    if "-" not in time_part:
-        return days, None, None
-    t1_str, t2_str = [t.strip() for t in time_part.split("-", 1)]
-    t1 = QTime.fromString(t1_str, "HH:mm")
-    t2 = QTime.fromString(t2_str, "HH:mm")
-    if not t1.isValid() or not t2.isValid():
-        return days, None, None
-    return days, t1, t2
+
 
 class ClassDialog(QDialog):
     def __init__(self, parent=None, class_record=None, storage=None):
@@ -284,7 +275,7 @@ class ClassDialog(QDialog):
         self.storage = storage
         self.class_record = class_record
         self.setWindowTitle("Cập nhật lớp học" if class_record else "Tạo lớp học mới")
-        self.setMinimumWidth(580)
+        self.setMinimumWidth(620)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
         layout.setSpacing(18)
@@ -309,31 +300,45 @@ class ClassDialog(QDialog):
         self.location.setPlaceholderText("Ví dụ: Phòng 201")
 
         schedule_box = QWidget()
-        schedule_row = QHBoxLayout(schedule_box)
-        schedule_row.setContentsMargins(0, 0, 0, 0)
-        schedule_row.setSpacing(8)
+        schedule_col = QVBoxLayout(schedule_box)
+        schedule_col.setContentsMargins(0, 0, 0, 0)
+        schedule_col.setSpacing(8)
 
-        self.days_input = QLineEdit()
-        self.days_input.setPlaceholderText("VD: T2, T4, T6")
-        self.days_input.setMinimumHeight(38)
+        days_row = QHBoxLayout()
+        days_row.setContentsMargins(0, 0, 0, 0)
+        days_row.setSpacing(10)
+        self.day_checks: dict[str, QCheckBox] = {}
+        for code in DAY_CODES:
+            cb = QCheckBox(code)
+            cb.setStyleSheet("font-weight: 600; color: #334155;")
+            self.day_checks[code] = cb
+            days_row.addWidget(cb)
+        days_row.addStretch(1)
+
+        time_row = QHBoxLayout()
+        time_row.setContentsMargins(0, 0, 0, 0)
+        time_row.setSpacing(8)
 
         self.start_time = QTimeEdit(QTime(18, 0))
         self.start_time.setDisplayFormat("HH:mm")
-        self.start_time.setMinimumHeight(38)
-        self.start_time.setFixedWidth(88)
+        self.start_time.setMinimumHeight(36)
+        self.start_time.setFixedWidth(92)
 
         dash_lbl = QLabel("đến")
         dash_lbl.setStyleSheet("color: #64748b; font-weight: 600;")
 
         self.end_time = QTimeEdit(QTime(19, 30))
         self.end_time.setDisplayFormat("HH:mm")
-        self.end_time.setMinimumHeight(38)
-        self.end_time.setFixedWidth(88)
+        self.end_time.setMinimumHeight(36)
+        self.end_time.setFixedWidth(92)
 
-        schedule_row.addWidget(self.days_input, 1)
-        schedule_row.addWidget(self.start_time)
-        schedule_row.addWidget(dash_lbl)
-        schedule_row.addWidget(self.end_time)
+        time_row.addWidget(self.start_time)
+        time_row.addWidget(dash_lbl)
+        time_row.addWidget(self.end_time)
+        time_row.addStretch(1)
+
+        schedule_col.addLayout(days_row)
+        schedule_col.addLayout(time_row)
 
         self.fee = QSpinBox()
         self.fee.setRange(0, 1_000_000_000)
@@ -348,15 +353,12 @@ class ClassDialog(QDialog):
             self.location.setText(class_record["location"])
             self.fee.setValue(class_record["monthly_fee"])
 
-            days_set, t1, t2 = parse_schedule(class_record["schedule"] or "")
-            if days_set:
-                raw_days = class_record["schedule"].split("·", 1)[0].strip()
-                self.days_input.setText(raw_days)
-            else:
-                self.days_input.setText(class_record["schedule"] or "")
-            if t1 and t2:
-                self.start_time.setTime(t1)
-                self.end_time.setTime(t2)
+            slot = parse_schedule(class_record["schedule"] or "")
+            for code, cb in self.day_checks.items():
+                cb.setChecked(code in slot.days)
+            if slot.start is not None and slot.end is not None:
+                self.start_time.setTime(QTime(slot.start // 60, slot.start % 60))
+                self.end_time.setTime(QTime(slot.end // 60, slot.end % 60))
 
         for label, widget in (
             ("Tên lớp *", self.name),
@@ -377,10 +379,12 @@ class ClassDialog(QDialog):
         layout.addWidget(buttons)
 
     def values(self):
-        days = self.days_input.text().strip()
-        t_start = self.start_time.time().toString("HH:mm")
-        t_end = self.end_time.time().toString("HH:mm")
-        schedule_str = f"{days} · {t_start} - {t_end}" if days else f"{t_start} - {t_end}"
+        picked_days = [code for code in DAY_CODES if self.day_checks[code].isChecked()]
+        schedule_str = format_schedule(
+            picked_days,
+            self.start_time.time().toString("HH:mm"),
+            self.end_time.time().toString("HH:mm"),
+        )
         return {
             "name": self.name.text().strip(),
             "subject": self.subject.text().strip(),
@@ -391,37 +395,6 @@ class ClassDialog(QDialog):
             "monthly_fee": self.fee.value(),
         }
 
-    def check_conflict(self):
-        if not self.storage:
-            return None
-        new_days = {d.strip().upper() for d in self.days_input.text().split(",") if d.strip()}
-        if not new_days:
-            return None
-        new_start = self.start_time.time()
-        new_end = self.end_time.time()
-        new_loc = self.location.text().strip().lower()
-        new_teacher = self.teacher.text().strip().lower()
-        current_id = self.class_record["id"] if self.class_record else None
-
-        for existing in self.storage.classes(active_only=True):
-            if current_id is not None and existing["id"] == current_id:
-                continue
-            ex_days, ex_start, ex_end = parse_schedule(existing["schedule"] or "")
-            common_days = new_days & ex_days
-            if not common_days or not ex_start or not ex_end:
-                continue
-            # Kiểm tra 2 khung giờ có giao nhau không
-            if new_start < ex_end and ex_start < new_end:
-                same_loc = new_loc and new_loc == (existing["location"] or "").strip().lower()
-                same_teacher = new_teacher and new_teacher == (existing["teacher"] or "").strip().lower()
-                days_text = ", ".join(sorted(common_days))
-                time_text = f"{ex_start.toString('HH:mm')} - {ex_end.toString('HH:mm')}"
-                if same_loc:
-                    return f"Trùng phòng học '{existing['location']}' với lớp '{existing['name']}' vào {days_text} ({time_text})."
-                if same_teacher:
-                    return f"Trùng lịch dạy của giáo viên '{existing['teacher']}' với lớp '{existing['name']}' vào {days_text} ({time_text})."
-        return None
-
     def accept(self):
         if not self.name.text().strip() or not self.subject.text().strip():
             QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập tên lớp và môn học.")
@@ -429,11 +402,24 @@ class ClassDialog(QDialog):
         if self.end_time.time() <= self.start_time.time():
             QMessageBox.warning(self, "Giờ học chưa hợp lệ", "Giờ ra phải lớn hơn giờ bắt đầu.")
             return
-        conflict_msg = self.check_conflict()
-        if conflict_msg:
-            QMessageBox.warning(self, "Trùng lịch học", conflict_msg)
-            return
+        if self.storage:
+            data = self.values()
+            current_id = self.class_record["id"] if self.class_record else None
+            try:
+                problems = self.storage.find_class_conflicts(
+                    data["schedule"],
+                    location=data["location"],
+                    teacher=data["teacher"],
+                    exclude_id=current_id,
+                )
+            except ValueError as error:
+                QMessageBox.warning(self, "Lịch học không hợp lệ", str(error))
+                return
+            if problems:
+                QMessageBox.warning(self, "Trùng lịch học", "\n".join(problems))
+                return
         super().accept()
+
 
 class RosterDialog(QDialog):
     def __init__(self, storage, class_id, class_name, parent=None):
@@ -491,8 +477,11 @@ class RosterDialog(QDialog):
     def add_student(self):
         student_id = self.available.currentData()
         if student_id is not None:
-            self.storage.enroll_student(student_id, self.class_id)
-            self.refresh()
+            try:
+                self.storage.enroll_student(student_id, self.class_id)
+                self.refresh()
+            except ValueError as error:
+                QMessageBox.warning(self, "Trùng lịch học", str(error))
 
     def remove_student(self):
         item = self.enrolled.currentItem()
@@ -541,3 +530,107 @@ class PaymentDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+
+class PaymentHistoryDialog(QDialog):
+    def __init__(self, storage, charge: dict, parent=None):
+        super().__init__(parent)
+        self.storage = storage
+        self.charge = charge
+        self.changed = False
+
+        self.setWindowTitle("Lịch sử thu học phí")
+        self.setMinimumSize(640, 380)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.setContentsMargins(18, 18, 18, 18)
+
+        title = QLabel(f"Học sinh: <b>{charge['student_name']}</b>  ·  Lớp: <b>{charge['class_name']}</b>")
+        title.setStyleSheet("font-size: 14px; color: #0f172a;")
+        layout.addWidget(title)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Thời gian thu", "Số tiền", "Ghi chú", "Trạng thái"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.itemSelectionChanged.connect(self._update_void_button)
+        layout.addWidget(self.table, 1)
+
+        footer = QHBoxLayout()
+        self.void_button = QPushButton("Hủy khoản thu")
+        self.void_button.setEnabled(False)
+        self.void_button.clicked.connect(self.void_selected)
+
+        close_button = QPushButton("Đóng")
+        close_button.setObjectName("primaryButton")
+        close_button.clicked.connect(self.accept)
+
+        footer.addWidget(self.void_button)
+        footer.addStretch(1)
+        footer.addWidget(close_button)
+        layout.addLayout(footer)
+
+        self.reload()
+
+    def reload(self):
+        rows = self.storage.payments_for_charge(self.charge["id"])
+        self.table.setRowCount(len(rows))
+        for r, item in enumerate(rows):
+            is_voided = item["voided_at"] is not None
+
+            c_time = QTableWidgetItem(item["paid_at"])
+            c_time.setData(Qt.ItemDataRole.UserRole, item["id"])
+            c_time.setData(Qt.ItemDataRole.UserRole + 1, is_voided)
+
+            c_amount = QTableWidgetItem(f"{item['amount']:,} đ")
+            c_note = QTableWidgetItem(item["note"] or "—")
+            c_status = QTableWidgetItem(
+                f"Đã hủy ({item['voided_at']})" if is_voided else "Hợp lệ"
+            )
+            c_status.setForeground(QColor("#b91c1c" if is_voided else "#15803d"))
+
+            for col_idx, cell in enumerate((c_time, c_amount, c_note, c_status)):
+                if is_voided and col_idx < 3:
+                    cell.setForeground(QColor("#94a3b8"))
+                self.table.setItem(r, col_idx, cell)
+
+        self._update_void_button()
+
+    def _update_void_button(self):
+        row = self.table.currentRow()
+        if row < 0:
+            self.void_button.setEnabled(False)
+            return
+        is_voided = bool(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1))
+        self.void_button.setEnabled(not is_voided)
+
+    def void_selected(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        payment_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        amount_text = self.table.item(row, 1).text()
+        reply = QMessageBox.question(
+            self,
+            "Xác nhận hủy khoản thu",
+            f"Bạn có chắc muốn hủy khoản thu <b>{amount_text}</b> này không?<br>"
+            "Số tiền sẽ được cộng lại vào phần còn thiếu của học sinh.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.storage.void_payment(payment_id)
+            self.changed = True
+            self.reload()
+        except ValueError as error:
+            QMessageBox.warning(self, "Không thể hủy", str(error))
