@@ -270,5 +270,26 @@ class StorageTests(unittest.TestCase):
         charge = self.db.get_charge(charge_id)
         self.assertEqual(charge["student_name"], "Vy")
         self.assertEqual(charge["remaining"], 450_000)
+
+    def test_add_and_update_student_with_classes_are_atomic(self):
+        c1 = self.db.add_class("Toán 10A", "Toán", schedule="T2 · 18:00 - 19:30")
+        c_conflict = self.db.add_class("Lý 10A", "Vật lý", schedule="T2 · 19:00 - 20:30")
+
+        # Xếp trùng lịch hoặc mã lớp không tồn tại -> không sinh bản ghi học sinh mồ côi
+        with self.assertRaises(ValueError):
+            self.db.add_student("Hùng", class_ids=[c1, c_conflict])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.add_student("Hùng", class_ids=[9999])
+        self.assertEqual(self.db.students(), [])
+
+        # Tạo thành công trong một transaction
+        sid = self.db.add_student("Hùng", class_ids=[c1])
+        self.assertEqual(self.db.student_class_ids(sid), [c1])
+
+        # Cập nhật tên kèm lớp lỗi -> tên cũ được giữ nguyên
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.update_student(sid, name="Hùng Đã Đổi", class_ids=[c1, 9999])
+        self.assertEqual(self.db.get_student(sid)["name"], "Hùng")
+        self.assertEqual(self.db.student_class_ids(sid), [c1])
 if __name__ == "__main__":
     unittest.main()

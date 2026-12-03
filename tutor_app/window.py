@@ -462,12 +462,8 @@ class StudentsPage(Page):
     def add_student(self):
         dialog = StudentDialog(self, storage=self.storage)
         if dialog.exec() == StudentDialog.DialogCode.Accepted:
-            try:
-                student_id = self.storage.add_student(**dialog.values())
-                self.storage.set_student_classes(student_id, dialog.selected_class_ids())
-                self.refresh()
-            except ValueError as error:
-                QMessageBox.warning(self, "Không thể lưu", str(error))
+            self.storage.add_student(**dialog.values(), class_ids=dialog.selected_class_ids())
+            self.refresh()
 
     @guarded
     def edit_student(self, *_):
@@ -479,10 +475,12 @@ class StudentsPage(Page):
             return
         dialog = StudentDialog(self, student, storage=self.storage)
         if dialog.exec() == StudentDialog.DialogCode.Accepted:
-            self.storage.update_student(student_id, **dialog.values())
-            self.storage.set_student_classes(student_id, dialog.selected_class_ids())
+            self.storage.update_student(
+                student_id,
+                **dialog.values(),
+                class_ids=dialog.selected_class_ids(),
+            )
             self.refresh()
-
     @guarded
     def toggle_student(self):
         student_id = self.selected()

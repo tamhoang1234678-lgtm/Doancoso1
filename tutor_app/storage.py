@@ -235,27 +235,72 @@ class Storage:
         sql += " ORDER BY active DESC, fold(name)"
         with self.session() as db:
             return [dict(row) for row in db.execute(sql, params)]
-    def add_student(self, name: str, phone: str = "", guardian: str = "", subject_note: str = "", notes: str = "") -> int:
+
+    def add_student(
+            self,
+            name: str,
+            phone: str = "",
+            guardian: str = "",
+            subject_note: str = "",
+            notes: str = "",
+            class_ids: list[int] | set[int] | None = None,
+    ) -> int:
         if not name.strip():
             raise ValueError("Tên học sinh không được để trống.")
+        target = {int(cid) for cid in class_ids} if class_ids else set()
+        if target:
+            problems = self.find_student_conflicts(0, target)
+            if problems:
+                raise ValueError("\n".join(problems))
         with self.session() as db:
             cur = db.execute(
                 "INSERT INTO students(name, phone, guardian, subject_note, notes) VALUES (?, ?, ?, ?, ?)",
                 (name.strip(), phone.strip(), guardian.strip(), subject_note.strip(), notes.strip()),
             )
-            return int(cur.lastrowid)
+            student_id = int(cur.lastrowid)
+            if target:
+                db.executemany(
+                    "INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)",
+                    [(student_id, cid) for cid in sorted(target)],
+                )
+            return student_id
 
-    def update_student(self, student_id: int, **fields: Any) -> None:
+    def update_student(
+            self,
+            student_id: int,
+            class_ids: list[int] | set[int] | None = None,
+            **fields: Any,
+    ) -> None:
         allowed = {"name", "phone", "guardian", "subject_note", "notes", "active"}
         values = {key: value for key, value in fields.items() if key in allowed}
-        if not values:
-            return
         if "name" in values and not str(values["name"]).strip():
             raise ValueError("Tên học sinh không được để trống.")
-        columns = ", ".join(f"{key} = ?" for key in values)
-        with self.session() as db:
-            db.execute(f"UPDATE students SET {columns} WHERE id = ?", (*values.values(), student_id))
+        if not values and class_ids is None:
+            return
 
+        target: set[int] | None = None
+        if class_ids is not None:
+            target = {int(cid) for cid in class_ids}
+            problems = self.find_student_conflicts(student_id, target)
+            if problems:
+                raise ValueError("\n".join(problems))
+
+        with self.session() as db:
+            if values:
+                columns = ", ".join(f"{key} = ?" for key in values)
+                db.execute(f"UPDATE students SET {columns} WHERE id = ?", (*values.values(), student_id))
+            if target is not None:
+                current = {
+                    int(row["class_id"])
+                    for row in db.execute("SELECT class_id FROM enrollments WHERE student_id = ?", (student_id,))
+                }
+                for cid in current - target:
+                    db.execute("DELETE FROM enrollments WHERE student_id = ? AND class_id = ?", (student_id, cid))
+                if target - current:
+                    db.executemany(
+                        "INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)",
+                        [(student_id, cid) for cid in sorted(target - current)],
+                    )
     def delete_student(self, student_id: int) -> None:
         with self.session() as db:
             used = db.execute(
