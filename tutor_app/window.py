@@ -811,6 +811,9 @@ class TuitionPage(Page):
         self.month.setMinimumWidth(140)
         self.month.dateChanged.connect(self.refresh)
 
+        self.generate_button = QPushButton("Lập công nợ tháng này")
+        self.generate_button.clicked.connect(self.generate_charges)
+
         self.collect_button = QPushButton("＋  Ghi nhận thanh toán")
         self.collect_button.setObjectName("primaryButton")
         self.collect_button.clicked.connect(self.collect)
@@ -818,6 +821,7 @@ class TuitionPage(Page):
         toolbar.addWidget(lbl_month)
         toolbar.addWidget(self.month)
         toolbar.addStretch(1)
+        toolbar.addWidget(self.generate_button)
         toolbar.addWidget(self.collect_button)
         self.layout.addWidget(toolbar_card)
 
@@ -841,7 +845,10 @@ class TuitionPage(Page):
         return self.month.date().toString("yyyy-MM")
 
     def refresh(self, *_):
-        records = self.storage.tuition_rows(self.month_key())
+        mk = self.month_key()
+        self.generate_button.setEnabled(mk <= date.today().strftime("%Y-%m"))
+
+        records = self.storage.tuition_rows(mk)
         self.table.setRowCount(len(records))
         total_due = total_paid = total_remaining = 0
         for row, record in enumerate(records):
@@ -864,6 +871,20 @@ class TuitionPage(Page):
         self.cards[2].setText(money(total_remaining))
         self.collect_button.setEnabled(any(record["remaining"] > 0 for record in records))
 
+    def generate_charges(self):
+        mk = self.month_key()
+        try:
+            created = self.storage.ensure_month_charges(mk)
+        except ValueError as error:
+            QMessageBox.warning(self, "Không thể lập công nợ", str(error))
+            return
+        self.refresh()
+        label = self.month.date().toString("MM/yyyy")
+        if created > 0:
+            QMessageBox.information(self, "Đã lập công nợ", f"Đã tạo {created} khoản học phí cho tháng {label}.")
+        else:
+            QMessageBox.information(self, "Đã cập nhật", f"Tất cả học sinh đang học trong tháng {label} đều đã có công nợ.")
+
     def collect(self):
         row = self.table.currentRow()
         if row < 0:
@@ -881,13 +902,13 @@ class TuitionPage(Page):
             except ValueError as error:
                 QMessageBox.warning(self, "Không thể lưu", str(error))
 
-
 class MainWindow(QMainWindow):
     NAV_ITEMS = [("Tổng quan", "⊞"), ("Học sinh", "♟"), ("Lớp học", "▦"), ("Điểm danh", "✔"), ("Học phí", "₫")]
 
     def __init__(self, storage):
         super().__init__()
         self.storage = storage
+        self.storage.ensure_month_charges(date.today().strftime("%Y-%m"))
         self.setWindowTitle("Lớp học nhỏ · Quản lý tuyển sinh & lớp học")
         self.resize(1240, 790)
         self.setMinimumSize(980, 640)

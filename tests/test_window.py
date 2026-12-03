@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from PySide6.QtCore import QDate
 from PySide6.QtWidgets import QApplication
 
 from tutor_app.storage import Storage
-from tutor_app.window import MainWindow
+from tutor_app.window import MainWindow, StatusSelectButton
 
 
 class WindowTests(unittest.TestCase):
@@ -34,23 +35,27 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(self.window.stack.currentIndex(), page)
 
     def test_class_roster_attendance_and_monthly_tuition_flow(self):
+        today = date.today()
         student_id = self.storage.add_student("Linh", "0909")
         class_id = self.storage.add_class("Văn 8A", "Ngữ văn", schedule="T2, T5", monthly_fee=700_000)
         self.storage.enroll_student(student_id, class_id)
 
         attendance = self.window.pages[3]
         attendance.refresh_classes()
-        attendance.day.setDate(QDate(2026, 9, 28))
+        attendance.day.setDate(QDate(today.year, today.month, today.day))
         self.assertEqual(attendance.table.rowCount(), 1)
-        attendance.table.cellWidget(0, 2).setCurrentIndex(1)
+        status_btn = attendance.table.cellWidget(0, 2).findChild(StatusSelectButton)
+        status_btn.set_value("absent", notify=True)
         with patch("tutor_app.window.QMessageBox.information"):
             attendance.save()
-        self.assertEqual(self.storage.attendance_roster(class_id, "2026-09-28")[0]["status"], "absent")
+        self.assertEqual(self.storage.attendance_roster(class_id, today.isoformat())[0]["status"], "absent")
 
         tuition = self.window.pages[4]
-        tuition.month.setDate(QDate(2026, 9, 1))
+        tuition.month.setDate(QDate(today.year, today.month, 1))
+        with patch("tutor_app.window.QMessageBox.information"):
+            tuition.generate_charges()
         self.assertEqual(tuition.table.rowCount(), 1)
-        self.assertIn("700,000 đ", tuition.summary.text())
+        self.assertEqual(tuition.cards[0].text(), "700,000 đ")
 
     def test_students_and_classes_pages_reflect_saved_records(self):
         self.storage.add_student("Thảo", "0988")

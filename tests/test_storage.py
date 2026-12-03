@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from pathlib import Path
 
 from tutor_app.storage import Storage, create_user_database_copy
@@ -26,22 +27,30 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.db.students(), [])
 
     def test_class_enrollment_attendance_and_tuition(self):
+        today = date.today()
+        session_day = today.isoformat()
+        month = today.strftime("%Y-%m")
+
         student_id = self.db.add_student("Bình")
         class_id = self.db.add_class("Toán 9A", "Toán", schedule="T2, T4", monthly_fee=500_000)
         self.db.enroll_student(student_id, class_id)
         self.assertEqual(self.db.classes()[0]["student_count"], 1)
-        roster = self.db.attendance_roster(class_id, "2026-09-28")
+
+        roster = self.db.attendance_roster(class_id, session_day)
         self.assertEqual(roster[0]["status"], "present")
-        self.db.save_attendance(class_id, "2026-09-28", [{"student_id": student_id, "status": "excused", "note": "Báo nghỉ"}])
-        self.assertEqual(self.db.attendance_roster(class_id, "2026-09-28")[0]["status"], "excused")
-        charge = self.db.tuition_rows("2026-09")[0]
+        self.db.save_attendance(class_id, session_day, [{"student_id": student_id, "status": "excused", "note": "Báo nghỉ"}])
+        self.assertEqual(self.db.attendance_roster(class_id, session_day)[0]["status"], "excused")
+
+        self.db.ensure_month_charges(month)
+        charge = self.db.tuition_rows(month)[0]
         self.assertEqual(charge["remaining"], 500_000)
         self.db.record_payment(charge["id"], 200_000, "Đợt 1")
-        charge = self.db.tuition_rows("2026-09")[0]
+        charge = self.db.tuition_rows(month)[0]
         self.assertEqual(charge["paid"], 200_000)
         self.assertEqual(charge["remaining"], 300_000)
 
     def test_rejects_invalid_records_and_overpayment(self):
+        month = date.today().strftime("%Y-%m")
         with self.assertRaises(ValueError):
             self.db.add_student(" ")
         with self.assertRaises(ValueError):
@@ -49,7 +58,9 @@ class StorageTests(unittest.TestCase):
         student_id = self.db.add_student("Chi")
         class_id = self.db.add_class("Anh 7", "Tiếng Anh", monthly_fee=100)
         self.db.enroll_student(student_id, class_id)
-        charge = self.db.tuition_rows("2026-09")[0]
+
+        self.db.ensure_month_charges(month)
+        charge = self.db.tuition_rows(month)[0]
         with self.assertRaises(ValueError):
             self.db.record_payment(charge["id"], 101)
 

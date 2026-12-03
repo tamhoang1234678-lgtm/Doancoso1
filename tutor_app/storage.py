@@ -6,7 +6,9 @@ import os
 import shutil
 import sqlite3
 import sys
+import re
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -251,33 +253,88 @@ class Storage:
                 db.execute("DELETE FROM enrollments WHERE student_id = ? AND class_id = ?", (student_id, cid))
             for cid in target - current:
                 db.execute("INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)", (student_id, cid))
-    # Attendance
+
+        # Attendance
+
     def attendance_roster(self, class_id: int, session_date: str) -> list[dict[str, Any]]:
+        """Chỉ đọc. Giữ lịch sử điểm danh cũ kể cả khi học sinh đã rút khỏi lớp."""
+        try:
+            date.fromisoformat(session_date)
+        except ValueError as exc:
+            raise ValueError("Ngày điểm danh không hợp lệ (định dạng YYYY-MM-DD).") from exc
+
         with self.session() as db:
-            db.execute("INSERT OR IGNORE INTO sessions(class_id, session_date) VALUES (?, ?)", (class_id, session_date))
-            session_id = db.execute("SELECT id FROM sessions WHERE class_id = ? AND session_date = ?", (class_id, session_date)).fetchone()["id"]
-            db.execute(
-                """INSERT OR IGNORE INTO attendance(session_id, student_id)
-                   SELECT ?, e.student_id FROM enrollments e JOIN students s ON s.id=e.student_id
-                   WHERE e.class_id = ? AND s.active = 1""", (session_id, class_id)
-            )
             return [dict(row) for row in db.execute(
-                """SELECT a.student_id, s.name, s.phone, a.status, a.note FROM attendance a
-                   JOIN students s ON s.id = a.student_id WHERE a.session_id = ? ORDER BY s.name COLLATE NOCASE""", (session_id,)
+                """SELECT s.id AS student_id, s.name, s.phone,
+                          COALESCE(a.status, 'present') AS status,
+                          COALESCE(a.note, '') AS note
+                   FROM enrollments e
+                   JOIN students s ON s.id = e.student_id
+                   LEFT JOIN sessions se ON se.class_id = e.class_id AND se.session_date = ?
+                   LEFT JOIN attendance a ON a.session_id = se.id AND a.student_id = s.id
+                   WHERE e.class_id = ? AND s.active = 1
+
+                   UNION
+
+                   SELECT s.id AS student_id, s.name, s.phone,
+                          a.status AS status,
+                          a.note AS note
+                   FROM sessions se
+                   JOIN attendance a ON a.session_id = se.id
+                   JOIN students s ON s.id = a.student_id
+                   WHERE se.class_id = ? AND se.session_date = ?
+
+                   ORDER BY name COLLATE NOCASE""",
+                (session_date, class_id, class_id, session_date),
             )]
 
     def save_attendance(self, class_id: int, session_date: str, records: list[dict[str, Any]]) -> None:
+        try:
+            date.fromisoformat(session_date)
+        except ValueError as exc:
+            raise ValueError("Ngày điểm danh không hợp lệ (định dạng YYYY-MM-DD).") from exc
+
         allowed = {"present", "late", "absent", "excused"}
         with self.session() as db:
-            db.execute("INSERT OR IGNORE INTO sessions(class_id, session_date) VALUES (?, ?)", (class_id, session_date))
-            session_id = db.execute("SELECT id FROM sessions WHERE class_id = ? AND session_date = ?", (class_id, session_date)).fetchone()["id"]
+            if db.execute("SELECT 1 FROM classes WHERE id = ?", (class_id,)).fetchone() is None:
+                raise ValueError("Không tìm thấy lớp học.")
+
+            enrolled = {
+                int(row["student_id"])
+                for row in db.execute("SELECT student_id FROM enrollments WHERE class_id = ?", (class_id,))
+            }
+            existing_session = db.execute(
+                "SELECT id FROM sessions WHERE class_id = ? AND session_date = ?",
+                (class_id, session_date),
+            ).fetchone()
+            historical = set()
+            if existing_session is not None:
+                historical = {
+                    int(row["student_id"])
+                    for row in db.execute(
+                        "SELECT student_id FROM attendance WHERE session_id = ?",
+                        (existing_session["id"],),
+                    )
+                }
+            valid_students = enrolled | historical
+
+            db.execute("INSERT OR IGNORE INTO sessions(class_id, session_date) VALUES (?, ?)",
+                       (class_id, session_date))
+            session_id = db.execute(
+                "SELECT id FROM sessions WHERE class_id = ? AND session_date = ?",
+                (class_id, session_date),
+            ).fetchone()["id"]
+
             for record in records:
                 if record["status"] not in allowed:
                     raise ValueError("Trạng thái điểm danh không hợp lệ.")
+                student_id = int(record["student_id"])
+                if student_id not in valid_students:
+                    raise ValueError("Học sinh không thuộc lớp này.")
                 db.execute(
                     """INSERT INTO attendance(session_id, student_id, status, note) VALUES (?, ?, ?, ?)
                        ON CONFLICT(session_id, student_id) DO UPDATE SET status=excluded.status, note=excluded.note""",
-                    (session_id, record["student_id"], record["status"], record.get("note", "")),
+                    (session_id, student_id, record["status"], record.get("note", "")),
                 )
 
     def student_attendance_summary(self, student_id: int) -> dict[str, int]:
@@ -294,17 +351,29 @@ class Storage:
         return counts
 
     # Tuition
-    def ensure_month_charges(self, month: str) -> None:
+    def ensure_month_charges(self, month: str) -> int:
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+            raise ValueError("Tháng không hợp lệ (định dạng YYYY-MM).")
+        if month > date.today().strftime("%Y-%m"):
+            return 0
         with self.session() as db:
-            db.execute(
+            cur = db.execute(
                 """INSERT OR IGNORE INTO tuition_charges(student_id, class_id, month, amount)
-                   SELECT e.student_id, c.id, ?, c.monthly_fee FROM enrollments e
-                   JOIN classes c ON c.id = e.class_id JOIN students s ON s.id=e.student_id
-                   WHERE c.active = 1 AND s.active = 1""", (month,)
+                   SELECT e.student_id, c.id, ?, c.monthly_fee
+                   FROM enrollments e
+                   JOIN classes c ON c.id = e.class_id
+                   JOIN students s ON s.id = e.student_id
+                   WHERE c.active = 1
+                     AND s.active = 1
+                     AND c.monthly_fee > 0
+                     AND substr(e.started_on, 1, 7) <= ?""",
+                (month, month),
             )
+            return int(cur.rowcount)
 
     def tuition_rows(self, month: str) -> list[dict[str, Any]]:
-        self.ensure_month_charges(month)
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+            raise ValueError("Tháng không hợp lệ (định dạng YYYY-MM).")
         with self.session() as db:
             return [dict(row) for row in db.execute(
                 """SELECT tc.*, s.name AS student_name, c.name AS class_name,
@@ -313,7 +382,6 @@ class Storage:
                    JOIN classes c ON c.id = tc.class_id WHERE tc.month = ?
                    ORDER BY remaining DESC, s.name COLLATE NOCASE""", (month,)
             )]
-
     def record_payment(self, charge_id: int, amount: int, note: str = "") -> None:
         if amount <= 0:
             raise ValueError("Số tiền thu phải lớn hơn 0.")
@@ -328,7 +396,8 @@ class Storage:
             db.execute("UPDATE tuition_charges SET paid = paid + ? WHERE id = ?", (amount, charge_id))
 
     def overview(self, month: str, today: str) -> dict[str, Any]:
-        self.ensure_month_charges(month)
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+            raise ValueError("Tháng không hợp lệ (định dạng YYYY-MM).")
         with self.session() as db:
             stats = db.execute(
                 """SELECT (SELECT COUNT(*) FROM students WHERE active=1) AS student_count,
@@ -344,7 +413,6 @@ class Storage:
                 (f"%{today}%",),
             )]
             return {**dict(stats), "classes_today": classes_today}
-
     def backup_to(self, destination: str | Path) -> Path:
         """Create a consistent copy of the current local database."""
         destination = Path(destination)
