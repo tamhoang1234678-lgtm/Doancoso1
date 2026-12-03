@@ -109,22 +109,22 @@ class Storage:
                 );
                 CREATE TABLE IF NOT EXISTS sessions (
                     id INTEGER PRIMARY KEY,
-                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
                     session_date TEXT NOT NULL,
                     UNIQUE(class_id, session_date)
                 );
                 CREATE TABLE IF NOT EXISTS attendance (
                     id INTEGER PRIMARY KEY,
                     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
                     status TEXT NOT NULL DEFAULT 'present',
                     note TEXT NOT NULL DEFAULT '',
                     UNIQUE(session_id, student_id)
                 );
                 CREATE TABLE IF NOT EXISTS tuition_charges (
                     id INTEGER PRIMARY KEY,
-                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+                    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+                    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
                     month TEXT NOT NULL,
                     amount INTEGER NOT NULL,
                     paid INTEGER NOT NULL DEFAULT 0,
@@ -132,13 +132,103 @@ class Storage:
                 );
                 CREATE TABLE IF NOT EXISTS payments (
                     id INTEGER PRIMARY KEY,
-                    charge_id INTEGER NOT NULL REFERENCES tuition_charges(id) ON DELETE CASCADE,
+                    charge_id INTEGER NOT NULL REFERENCES tuition_charges(id) ON DELETE RESTRICT,
                     amount INTEGER NOT NULL,
                     paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     note TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
+        self._migrate_if_needed()
+
+    def _migrate_if_needed(self) -> None:
+        """Upgrade legacy databases from ON DELETE CASCADE to ON DELETE RESTRICT."""
+        db = sqlite3.connect(self.path)
+        try:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version >= 1:
+                return
+
+            schemas = {
+                row[0]: (row[1] or "")
+                for row in db.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type='table' "
+                    "AND name IN ('sessions', 'attendance', 'tuition_charges', 'payments')"
+                )
+            }
+            needs_rebuild = (
+                "ON DELETE CASCADE" in schemas.get("sessions", "")
+                or "students(id) ON DELETE CASCADE" in schemas.get("attendance", "")
+                or "ON DELETE CASCADE" in schemas.get("tuition_charges", "")
+                or "ON DELETE CASCADE" in schemas.get("payments", "")
+            )
+
+            if not needs_rebuild:
+                with db:
+                    db.execute("PRAGMA user_version = 1")
+                return
+
+            db.execute("PRAGMA foreign_keys = OFF")
+            with db:
+                db.execute("ALTER TABLE payments RENAME TO _old_payments")
+                db.execute("ALTER TABLE tuition_charges RENAME TO _old_tuition_charges")
+                db.execute("ALTER TABLE attendance RENAME TO _old_attendance")
+                db.execute("ALTER TABLE sessions RENAME TO _old_sessions")
+
+                db.execute(
+                    """CREATE TABLE sessions (
+                        id INTEGER PRIMARY KEY,
+                        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+                        session_date TEXT NOT NULL,
+                        UNIQUE(class_id, session_date)
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE attendance (
+                        id INTEGER PRIMARY KEY,
+                        session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                        student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+                        status TEXT NOT NULL DEFAULT 'present',
+                        note TEXT NOT NULL DEFAULT '',
+                        UNIQUE(session_id, student_id)
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE tuition_charges (
+                        id INTEGER PRIMARY KEY,
+                        student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE RESTRICT,
+                        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE RESTRICT,
+                        month TEXT NOT NULL,
+                        amount INTEGER NOT NULL,
+                        paid INTEGER NOT NULL DEFAULT 0,
+                        UNIQUE(student_id, class_id, month)
+                    )"""
+                )
+                db.execute(
+                    """CREATE TABLE payments (
+                        id INTEGER PRIMARY KEY,
+                        charge_id INTEGER NOT NULL REFERENCES tuition_charges(id) ON DELETE RESTRICT,
+                        amount INTEGER NOT NULL,
+                        paid_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        note TEXT NOT NULL DEFAULT ''
+                    )"""
+                )
+
+                db.execute("INSERT INTO sessions(id, class_id, session_date) SELECT id, class_id, session_date FROM _old_sessions")
+                db.execute("INSERT INTO attendance(id, session_id, student_id, status, note) SELECT id, session_id, student_id, status, note FROM _old_attendance")
+                db.execute("INSERT INTO tuition_charges(id, student_id, class_id, month, amount, paid) SELECT id, student_id, class_id, month, amount, paid FROM _old_tuition_charges")
+                db.execute("INSERT INTO payments(id, charge_id, amount, paid_at, note) SELECT id, charge_id, amount, paid_at, note FROM _old_payments")
+
+                db.execute("DROP TABLE _old_payments")
+                db.execute("DROP TABLE _old_tuition_charges")
+                db.execute("DROP TABLE _old_attendance")
+                db.execute("DROP TABLE _old_sessions")
+
+                if db.execute("PRAGMA foreign_key_check").fetchall():
+                    raise RuntimeError("Lỗi toàn vẹn khóa ngoại khi nâng cấp cơ sở dữ liệu.")
+                db.execute("PRAGMA user_version = 1")
+        finally:
+            db.close()
 
     # Student records
     def students(self, search: str = "", active_only: bool = False) -> list[dict[str, Any]]:
@@ -174,12 +264,21 @@ class Storage:
 
     def delete_student(self, student_id: int) -> None:
         with self.session() as db:
+            used = db.execute(
+                """SELECT (SELECT COUNT(*) FROM attendance WHERE student_id = ?)
+                        + (SELECT COUNT(*) FROM tuition_charges WHERE student_id = ?)""",
+                (student_id, student_id),
+            ).fetchone()[0]
+            if used:
+                raise ValueError("Học sinh đã có điểm danh hoặc công nợ, không thể xóa. Hãy chuyển sang 'Ngừng học'.")
             db.execute("DELETE FROM students WHERE id = ?", (student_id,))
 
     # Classes and enrollment
     def classes(self, active_only: bool = False) -> list[dict[str, Any]]:
-        sql = """SELECT c.*, COUNT(e.student_id) AS student_count
-                 FROM classes c LEFT JOIN enrollments e ON e.class_id = c.id"""
+        sql = """SELECT c.*, COUNT(s.id) AS student_count
+                 FROM classes c
+                 LEFT JOIN enrollments e ON e.class_id = c.id
+                 LEFT JOIN students s ON s.id = e.student_id AND s.active = 1"""
         if active_only:
             sql += " WHERE c.active = 1"
         sql += " GROUP BY c.id ORDER BY c.active DESC, c.name COLLATE NOCASE"
@@ -201,17 +300,26 @@ class Storage:
     def update_class(self, class_id: int, **fields: Any) -> None:
         allowed = {"name", "subject", "grade", "teacher", "location", "schedule", "monthly_fee", "active"}
         values = {key: value for key, value in fields.items() if key in allowed}
+        if "name" in values and not str(values["name"]).strip():
+            raise ValueError("Tên lớp không được để trống.")
+        if "subject" in values and not str(values["subject"]).strip():
+            raise ValueError("Môn học không được để trống.")
         if "monthly_fee" in values and values["monthly_fee"] < 0:
             raise ValueError("Học phí không được âm.")
         if values:
             columns = ", ".join(f"{key} = ?" for key in values)
             with self.session() as db:
                 db.execute(f"UPDATE classes SET {columns} WHERE id = ?", (*values.values(), class_id))
-
     def delete_class(self, class_id: int) -> None:
         with self.session() as db:
+            used = db.execute(
+                """SELECT (SELECT COUNT(*) FROM sessions WHERE class_id = ?)
+                        + (SELECT COUNT(*) FROM tuition_charges WHERE class_id = ?)""",
+                (class_id, class_id),
+            ).fetchone()[0]
+            if used:
+                raise ValueError("Lớp đã có điểm danh hoặc công nợ, không thể xóa. Hãy dùng chức năng 'Đóng lớp'.")
             db.execute("DELETE FROM classes WHERE id = ?", (class_id,))
-
     def enrollment_students(self, class_id: int) -> list[dict[str, Any]]:
         with self.session() as db:
             return [dict(row) for row in db.execute(
@@ -407,9 +515,12 @@ class Storage:
                 (month, month),
             ).fetchone()
             classes_today = [dict(row) for row in db.execute(
-                """SELECT c.id, c.name, c.subject, c.location, c.schedule, COUNT(e.student_id) AS student_count
-                   FROM classes c LEFT JOIN enrollments e ON e.class_id=c.id
-                   WHERE c.active=1 AND c.schedule LIKE ? GROUP BY c.id ORDER BY c.schedule, c.name""",
+                """SELECT c.id, c.name, c.subject, c.location, c.schedule, COUNT(s.id) AS student_count
+                   FROM classes c
+                   LEFT JOIN enrollments e ON e.class_id = c.id
+                   LEFT JOIN students s ON s.id = e.student_id AND s.active = 1
+                   WHERE c.active = 1 AND c.schedule LIKE ?
+                   GROUP BY c.id ORDER BY c.schedule, c.name""",
                 (f"%{today}%",),
             )]
             return {**dict(stats), "classes_today": classes_today}

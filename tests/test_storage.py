@@ -102,6 +102,16 @@ class StorageTests(unittest.TestCase):
             for path in paths:
                 path.unlink(missing_ok=True)
 
+    def test_blocks_deleting_student_or_class_with_history(self):
+        today = date.today()
+        student_id = self.db.add_student("Khánh")
+        class_id = self.db.add_class("Lý 10", "Vật lý", monthly_fee=400_000)
+        self.db.enroll_student(student_id, class_id)
+        self.db.ensure_month_charges(today.strftime("%Y-%m"))
 
+        with self.assertRaises(ValueError):
+            self.db.delete_student(student_id)
+        with self.assertRaises(ValueError):
+            self.db.delete_class(class_id)
 if __name__ == "__main__":
     unittest.main()
