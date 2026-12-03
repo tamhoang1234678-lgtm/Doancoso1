@@ -233,6 +233,24 @@ class Storage:
         with self.session() as db:
             db.execute("DELETE FROM enrollments WHERE student_id = ? AND class_id = ?", (student_id, class_id))
 
+    def student_class_ids(self, student_id: int) -> list[int]:
+        with self.session() as db:
+            rows = db.execute(
+                "SELECT class_id FROM enrollments WHERE student_id = ?", (student_id,)
+            )
+            return [int(row["class_id"]) for row in rows]
+
+    def set_student_classes(self, student_id: int, class_ids: list[int]) -> None:
+        target = set(class_ids)
+        with self.session() as db:
+            current = {
+                int(row["class_id"])
+                for row in db.execute("SELECT class_id FROM enrollments WHERE student_id = ?", (student_id,))
+            }
+            for cid in current - target:
+                db.execute("DELETE FROM enrollments WHERE student_id = ? AND class_id = ?", (student_id, cid))
+            for cid in target - current:
+                db.execute("INSERT OR IGNORE INTO enrollments(student_id, class_id) VALUES (?, ?)", (student_id, cid))
     # Attendance
     def attendance_roster(self, class_id: int, session_date: str) -> list[dict[str, Any]]:
         with self.session() as db:
@@ -249,7 +267,7 @@ class Storage:
             )]
 
     def save_attendance(self, class_id: int, session_date: str, records: list[dict[str, Any]]) -> None:
-        allowed = {"present", "absent", "excused"}
+        allowed = {"present", "late", "absent", "excused"}
         with self.session() as db:
             db.execute("INSERT OR IGNORE INTO sessions(class_id, session_date) VALUES (?, ?)", (class_id, session_date))
             session_id = db.execute("SELECT id FROM sessions WHERE class_id = ? AND session_date = ?", (class_id, session_date)).fetchone()["id"]
@@ -261,6 +279,19 @@ class Storage:
                        ON CONFLICT(session_id, student_id) DO UPDATE SET status=excluded.status, note=excluded.note""",
                     (session_id, record["student_id"], record["status"], record.get("note", "")),
                 )
+
+    def student_attendance_summary(self, student_id: int) -> dict[str, int]:
+        counts = {"present": 0, "late": 0, "excused": 0, "absent": 0}
+        with self.session() as db:
+            rows = db.execute(
+                "SELECT status, COUNT(*) AS cnt FROM attendance WHERE student_id = ? GROUP BY status",
+                (student_id,),
+            )
+            for row in rows:
+                status = row["status"]
+                if status in counts:
+                    counts[status] = int(row["cnt"])
+        return counts
 
     # Tuition
     def ensure_month_charges(self, month: str) -> None:
