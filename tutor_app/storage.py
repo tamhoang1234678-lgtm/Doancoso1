@@ -12,17 +12,15 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
-
+from datetime import date, datetime
 from .schedule import overlaps, parse_schedule, validate_slot
 
 TEMPLATE_FILENAME = "lop_hoc_nho_mau.sqlite3"
 
 
 def database_template_path() -> Path:
-    """Locate the read-only database template in source and frozen builds."""
-    if hasattr(sys, "_MEIPASS"):
-        root = Path(sys._MEIPASS)
-    elif getattr(sys, "frozen", False) or "__compiled__" in globals():
+    """Locate the read-only database template in source and Nuitka compiled builds."""
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
         root = Path(sys.executable).resolve().parent
     else:
         root = Path(__file__).resolve().parents[1]
@@ -257,7 +255,15 @@ class Storage:
             db.close()
 
     # Student records
-    def students(self, search: str = "", active_only: bool = False) -> list[dict[str, Any]]:
+    def students(
+        self,
+        search: str = "",
+        active: bool | None = None,
+        *,
+        active_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        if active_only and active is None:
+            active = True
         sql = (
             f"{self._STUDENT_SELECT} "
             "WHERE fold(s.name || ' ' || s.phone || ' ' || s.guardian) LIKE ? ESCAPE '\\'"
@@ -269,12 +275,13 @@ class Storage:
             .replace("_", "\\_")
         )
         params: list[Any] = [f"%{needle}%"]
-        if active_only:
+        if active is True:
             sql += " AND s.active = 1"
+        elif active is False:
+            sql += " AND s.active = 0"
         sql += " ORDER BY s.active DESC, fold(s.name)"
         with self.session() as db:
             return [dict(row) for row in db.execute(sql, params)]
-
     def get_student(self, student_id: int) -> dict[str, Any] | None:
         with self.session() as db:
             row = db.execute(f"{self._STUDENT_SELECT} WHERE s.id = ?", (student_id,)).fetchone()
@@ -800,3 +807,70 @@ class Storage:
             finally:
                 backup.close()
         return destination
+
+    def auto_backup(self, keep: int = 7) -> Path | None:
+        """Tạo bản sao lưu tự động mỗi ngày một lần và giữ lại `keep` bản gần nhất."""
+        if not self.path.exists():
+            return None
+        backup_dir = self.path.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        target = backup_dir / f"auto_{date.today().isoformat()}.sqlite3"
+        if not target.exists():
+            self.backup_to(target)
+        old_files = sorted(backup_dir.glob("auto_*.sqlite3"))
+        for stale in old_files[:-keep]:
+            stale.unlink(missing_ok=True)
+        return target
+
+    def restore_from(self, source: str | Path) -> Path:
+        """Kiểm tra tính toàn vẹn tệp sao lưu rồi ghi đè an toàn vào CSDL hiện tại."""
+        source_path = Path(source)
+        if not source_path.exists() or not source_path.is_file():
+            raise ValueError("Không tìm thấy tệp sao lưu đã chọn.")
+        if source_path.resolve() == self.path.resolve():
+            raise ValueError("Tệp sao lưu trùng với tệp dữ liệu đang sử dụng.")
+
+        required_tables = {
+            "students",
+            "classes",
+            "enrollments",
+            "sessions",
+            "attendance",
+            "tuition_charges",
+            "payments",
+        }
+        src_conn = sqlite3.connect(f"file:{source_path.resolve().as_posix()}?mode=ro", uri=True)
+        try:
+            integrity = src_conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise ValueError("Tệp sao lưu bị hỏng hoặc không đúng định dạng SQLite.")
+
+            tables = {
+                row[0]
+                for row in src_conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if not required_tables.issubset(tables):
+                raise ValueError("Tệp sao lưu không chứa đủ cấu trúc bảng của ứng dụng Lớp học nhỏ.")
+
+            src_conn.execute("PRAGMA foreign_keys = ON")
+            if src_conn.execute("PRAGMA foreign_key_check").fetchall():
+                raise ValueError("Tệp sao lưu bị lỗi toàn vẹn khóa ngoại.")
+
+            # Tạo bản sao lưu phòng hờ trước khi ghi đè
+            if self.path.exists():
+                safety_dir = self.path.parent / "backups"
+                safety_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                self.backup_to(safety_dir / f"before_restore_{stamp}.sqlite3")
+
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            dest_conn = sqlite3.connect(self.path)
+            try:
+                src_conn.backup(dest_conn)
+            finally:
+                dest_conn.close()
+        finally:
+            src_conn.close()
+
+        self.initialize()
+        return self.path
