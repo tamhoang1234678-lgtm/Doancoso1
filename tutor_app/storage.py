@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import sys
 import unicodedata
+
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -804,6 +805,7 @@ class Storage:
             backup = sqlite3.connect(destination)
             try:
                 source.backup(backup)
+                backup.execute("PRAGMA journal_mode = DELETE")
             finally:
                 backup.close()
         return destination
@@ -839,7 +841,7 @@ class Storage:
             "tuition_charges",
             "payments",
         }
-        src_conn = sqlite3.connect(f"file:{source_path.resolve().as_posix()}?mode=ro", uri=True)
+        src_conn = sqlite3.connect(source_path)
         try:
             integrity = src_conn.execute("PRAGMA integrity_check").fetchone()
             if not integrity or integrity[0] != "ok":
@@ -867,6 +869,7 @@ class Storage:
             dest_conn = sqlite3.connect(self.path)
             try:
                 src_conn.backup(dest_conn)
+                dest_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 dest_conn.close()
         finally:

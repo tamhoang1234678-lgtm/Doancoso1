@@ -46,13 +46,13 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(attendance.table.rowCount(), 1)
         status_btn = attendance.table.cellWidget(0, 2).findChild(StatusSelectButton)
         status_btn.set_value("absent", notify=True)
-        with patch("tutor_app.window.QMessageBox.information"):
+        with patch("tutor_app.ui.pages.attendance.QMessageBox.information"):
             attendance.save()
         self.assertEqual(self.storage.attendance_roster(class_id, today.isoformat())[0]["status"], "absent")
 
         tuition = self.window.pages[4]
         tuition.month.setDate(QDate(today.year, today.month, 1))
-        with patch("tutor_app.window.QMessageBox.information"):
+        with patch("tutor_app.ui.pages.tuition.QMessageBox.information"):
             tuition.generate_charges()
         self.assertEqual(tuition.table.rowCount(), 1)
         self.assertEqual(tuition.cards[0].text(), "700.000 đ")

@@ -3,7 +3,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from tutor_app.storage import Storage
@@ -34,7 +34,16 @@ def _setup_logging(smoke_test: bool) -> Path:
 
     sys.excepthook = _excepthook
     return log_file
-
+def _app_icon() -> QIcon:
+    if getattr(sys, "frozen", False) or "__compiled__" in globals():
+        root = Path(sys.executable).resolve().parent
+    else:
+        root = Path(__file__).resolve().parent
+    for name in ("lop_hoc_nho.png", "lop_hoc_nho.ico"):
+        candidate = root / "assets" / name
+        if candidate.exists():
+            return QIcon(str(candidate))
+    return QIcon()
 
 def main() -> int:
     smoke_test = "--smoke-test" in sys.argv[1:]
@@ -46,6 +55,9 @@ def main() -> int:
             os.environ["LOPHOCNHO_DB_PATH"] = str(Path(smoke_dir.name) / "smoke.sqlite3")
 
         app = QApplication(sys.argv[:1])
+        icon = _app_icon()
+        if not icon.isNull():
+            app.setWindowIcon(icon)
         app.setApplicationName("Lớp học nhỏ")
         app.setOrganizationName("LopHocNho")
         app.setStyleSheet(APP_STYLE)

@@ -15,7 +15,8 @@ try {
     python tools/build_database_template.py
     if ($LASTEXITCODE -ne 0) { throw "Could not create the blank database template." }
 
-    pyside6-deploy -f -c pysidedeploy.spec --keep-deployment-files
+    $PythonExe = (Get-Command python).Source
+    pyside6-deploy -c pysidedeploy.spec --python-path $PythonExe -f
     if ($LASTEXITCODE -ne 0) { throw "pyside6-deploy failed. Install Visual Studio C++ 2022 or allow Nuitka to download Zig, then retry." }
 
     $exe = Join-Path $dist "LopHocNho.exe"

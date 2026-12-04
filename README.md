@@ -28,6 +28,6 @@ Máy build cần Python 3.14, PySide6, Nuitka và trình biên dịch Zig hoặc
 powershell -ExecutionPolicy Bypass -File .\tools\build_windows.ps1
 ```
 
-Script chạy kiểm thử, tạo lại database mẫu, đóng gói ứng dụng ở chế độ standalone, rồi xác nhận `.exe` và tệp `.db` mẫu có trong gói. Tệp ZIP gửi đi được tạo tại `release\LopHocNho-windows-x64.zip`. Người nhận giải nén thư mục và chạy `main.exe`; không cần cài Python hoặc PySide6. Khi chạy lần đầu, ứng dụng tự chép database mẫu thành database riêng trong `%LOCALAPPDATA%\LopHocNho` trên máy đó.
+Script chạy kiểm thử, tạo lại database mẫu, đóng gói ứng dụng ở chế độ standalone, rồi xác nhận `.exe` và tệp `.db` mẫu có trong gói. Tệp ZIP gửi đi được tạo tại `release\LopHocNho-windows-x64.zip`. Người nhận giải nén thư mục và chạy `LopHocNho.exe`; không cần cài Python hoặc PySide6. Khi chạy lần đầu, ứng dụng tự chép database mẫu thành database riêng trong `%LOCALAPPDATA%\LopHocNho` trên máy đó.
 
 Không gửi database đang dùng thật thay cho database mẫu. Hãy giữ `assets/lop_hoc_nho_mau.sqlite3` trống để mỗi người nhận bắt đầu với dữ liệu riêng.

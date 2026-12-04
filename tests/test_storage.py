@@ -1,5 +1,6 @@
-import unittest
 import sqlite3
+import tempfile
+import unittest
 from datetime import date
 from pathlib import Path
 
@@ -8,15 +9,15 @@ from tutor_app.storage import Storage, create_user_database_copy
 
 class StorageTests(unittest.TestCase):
     def setUp(self):
-        self.db_path = Path.cwd() / ".tutor_app_test.sqlite3"
-        self.backup_path = Path.cwd() / ".tutor_app_test_backup.sqlite3"
-        self.db_path.unlink(missing_ok=True)
-        self.backup_path.unlink(missing_ok=True)
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        base = Path(self._tmp_dir.name)
+        self.db_path = base / ".tutor_app_test.sqlite3"
+        self.backup_path = base / ".tutor_app_test_backup.sqlite3"
         self.db = Storage(self.db_path)
 
     def tearDown(self):
-        self.db_path.unlink(missing_ok=True)
-        self.backup_path.unlink(missing_ok=True)
+        self._tmp_dir.cleanup()
+
 
     def test_student_create_search_update_and_delete(self):
         student_id = self.db.add_student("  An Nguyễn ", "0901234567", "Chị An", "Toán")
@@ -313,5 +314,29 @@ class StorageTests(unittest.TestCase):
         tomorrow = date.fromordinal(date.today().toordinal() + 1).isoformat()
         with self.assertRaises(ValueError):
             self.db.save_attendance(cid, tomorrow, [{"student_id": sid, "status": "present"}])
+
+    def test_students_tristate_filter_and_restore_from_backup(self):
+        s_active = self.db.add_student("Minh", "0901234567")
+        s_inactive = self.db.add_student("Lan", "0907654321")
+        self.db.update_student(s_inactive, active=0)
+
+        self.assertEqual(len(self.db.students(active=None)), 2)
+        self.assertEqual([s["id"] for s in self.db.students(active=True)], [s_active])
+        self.assertEqual([s["id"] for s in self.db.students(active=False)], [s_inactive])
+
+        auto_file = self.db.auto_backup()
+        self.assertIsNotNone(auto_file)
+        self.assertTrue(auto_file.exists())
+
+        self.db.add_student("Người Mới Sau Sao Lưu", "0908888999")
+        self.assertEqual(len(self.db.students()), 3)
+
+        self.db.restore_from(auto_file)
+        self.assertEqual(len(self.db.students()), 2)
+
+        bad_backup = self.db.path.parent / "bad_backup.sqlite3"
+        bad_backup.write_text("not a database", encoding="utf-8")
+        with self.assertRaises((ValueError, sqlite3.DatabaseError)):
+            self.db.restore_from(bad_backup)
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-[app]
+    [app]
 title = LopHocNho
 project_dir = .
 input_file = main.py
@@ -7,7 +7,7 @@ project_file =
 icon = assets/lop_hoc_nho.ico
 
 [python]
-python_path = C:\Users\Admin\AppData\Local\Programs\Python\Python314\python.exe
+python_path =
 packages = Nuitka==4.1.1,ordered-set,zstandard
 
 [qt]
