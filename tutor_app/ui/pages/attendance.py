@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from ...schedule import parse_schedule
 from ..common import Page, guarded, make_metric_row, make_table, put
+from ..styles import is_compact_screen
 
 
 class StatusSelectButton(QPushButton):
@@ -28,15 +29,16 @@ class StatusSelectButton(QPushButton):
 
     def __init__(self, current_value="present", on_change=None):
         super().__init__()
+        compact = is_compact_screen()
         self.on_change = on_change
         self._value = "present"
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(36)
+        self.setFixedHeight(32 if compact else 36)
 
         menu = QMenu(self)
         menu.setStyleSheet(
             "QMenu { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px; }"
-            "QMenu::item { padding: 8px 18px; border-radius: 6px; color: #0f172a; font-size: 13.5px; font-weight: 600; }"
+            "QMenu::item { padding: 7px 16px; border-radius: 6px; color: #0f172a; font-size: 13px; font-weight: 600; }"
             "QMenu::item:selected { background: #f1f5f9; color: #0f766e; }"
         )
         menu.aboutToShow.connect(lambda: menu.setMinimumWidth(self.width()))
@@ -67,6 +69,7 @@ class AttendancePage(Page):
     def __init__(self, storage):
         super().__init__("Điểm danh", "Chọn lớp và buổi học để ghi nhận chuyên cần từng học sinh.")
         self.storage = storage
+        compact = is_compact_screen()
         self._dirty = False
         self._current_class_id = None
         self._current_day = QDate.currentDate()
@@ -74,11 +77,11 @@ class AttendancePage(Page):
         toolbar_card = QFrame()
         toolbar_card.setObjectName("toolbarCard")
         toolbar = QHBoxLayout(toolbar_card)
-        toolbar.setContentsMargins(16, 12, 16, 12)
-        toolbar.setSpacing(14)
+        toolbar.setContentsMargins(12, 9, 12, 9) if compact else toolbar.setContentsMargins(16, 12, 16, 12)
+        toolbar.setSpacing(10 if compact else 14)
 
         self.class_select = QComboBox()
-        self.class_select.setMinimumWidth(240)
+        self.class_select.setMinimumWidth(180)
         self.class_select.currentIndexChanged.connect(self._on_class_changed)
 
         self.day = QDateEdit()
@@ -86,7 +89,7 @@ class AttendancePage(Page):
         self.day.setDisplayFormat("dd/MM/yyyy")
         self.day.setDate(self._current_day)
         self.day.setMaximumDate(QDate.currentDate())
-        self.day.setMinimumWidth(145)
+        self.day.setMinimumWidth(130)
         self.day.dateChanged.connect(self._on_day_changed)
 
         self.mark_all_present_button = QPushButton("Đánh dấu tất cả có mặt")
@@ -99,16 +102,17 @@ class AttendancePage(Page):
 
         toolbar.addWidget(lbl_class)
         toolbar.addWidget(self.class_select, 1)
-        toolbar.addSpacing(8)
+        toolbar.addSpacing(4 if compact else 8)
         toolbar.addWidget(lbl_day)
         toolbar.addWidget(self.day)
         toolbar.addWidget(self.mark_all_present_button)
         self.root.addWidget(toolbar_card)
 
         self.schedule_warning = QLabel("")
+        self.schedule_warning.setWordWrap(True)
         self.schedule_warning.setStyleSheet(
             "background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; "
-            "border-radius: 8px; padding: 8px 14px; font-weight: 600;"
+            "border-radius: 8px; padding: 7px 12px; font-weight: 600;"
         )
         self.schedule_warning.setVisible(False)
         self.root.addWidget(self.schedule_warning)
@@ -127,15 +131,15 @@ class AttendancePage(Page):
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Họ và tên học sinh", "Số điện thoại", "Trạng thái điểm danh", "Ghi chú buổi học"])
-        self.table.verticalHeader().setDefaultSectionSize(56)
+        self.table.verticalHeader().setDefaultSectionSize(46 if compact else 54)
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.table.setColumnWidth(1, 155)
-        self.table.setColumnWidth(2, 195)
+        self.table.setColumnWidth(1, 130 if compact else 150)
+        self.table.setColumnWidth(2, 165 if compact else 190)
 
         table_layout.addWidget(self.table)
         self.root.addWidget(table_card, 1)
@@ -278,6 +282,7 @@ class AttendancePage(Page):
         day = self.day.date().toString("yyyy-MM-dd")
         records = self.storage.attendance_roster(class_id, day)
         self.table.setRowCount(len(records))
+        compact = is_compact_screen()
         for row, record in enumerate(records):
             put(self.table, row, 0, record["name"], record["student_id"])
             put(self.table, row, 1, record["phone"] or "—")
@@ -285,7 +290,7 @@ class AttendancePage(Page):
             holder = QWidget()
             holder.setStyleSheet("background: transparent;")
             h_layout = QHBoxLayout(holder)
-            h_layout.setContentsMargins(16, 9, 16, 9)
+            h_layout.setContentsMargins(10, 6, 10, 6) if compact else h_layout.setContentsMargins(14, 8, 14, 8)
             select_btn = StatusSelectButton(record["status"], on_change=self._on_row_edited)
             h_layout.addWidget(select_btn)
             self.table.setCellWidget(row, 2, holder)
@@ -293,13 +298,13 @@ class AttendancePage(Page):
             note_holder = QWidget()
             note_holder.setStyleSheet("background: transparent;")
             n_layout = QHBoxLayout(note_holder)
-            n_layout.setContentsMargins(14, 9, 14, 9)
+            n_layout.setContentsMargins(10, 6, 10, 6) if compact else n_layout.setContentsMargins(14, 8, 14, 8)
             note_input = QLineEdit(record["note"] or "")
             note_input.setPlaceholderText("Nhập ghi chú…")
-            note_input.setFixedHeight(36)
+            note_input.setFixedHeight(32 if compact else 36)
             note_input.setStyleSheet(
                 "QLineEdit { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; "
-                "padding: 4px 10px; font-size: 13.5px; color: #0f172a; }"
+                "padding: 3px 9px; font-size: 13px; color: #0f172a; }"
                 "QLineEdit:focus { border: 1px solid #0f766e; background: #f8fafc; }"
             )
             note_input.textEdited.connect(lambda _text: setattr(self, "_dirty", True))

@@ -3,7 +3,7 @@ import sqlite3
 from datetime import date
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -23,7 +23,7 @@ from .ui.pages.classes import ClassesPage
 from .ui.pages.dashboard import DashboardPage
 from .ui.pages.students import StudentsPage
 from .ui.pages.tuition import TuitionPage
-from .ui.styles import APP_STYLE
+from .ui.styles import APP_STYLE, is_compact_screen
 
 __all__ = ["APP_STYLE", "MainWindow", "StatusSelectButton", "guarded"]
 
@@ -41,8 +41,7 @@ class MainWindow(QMainWindow):
             logging.exception("Không thể chạy sao lưu tự động hoặc khởi tạo công nợ tháng hiện tại")
 
         self.setWindowTitle("Lớp học nhỏ · Quản lý lớp học & học phí")
-        self.resize(1240, 790)
-        self.setMinimumSize(980, 640)
+        compact = is_compact_screen()
         root = QWidget()
         self.setCentralWidget(root)
         self.menuBar().setNativeMenuBar(False)
@@ -63,10 +62,14 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(215)
+        sidebar.setFixedWidth(186 if compact else 210)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(16, 26, 16, 20)
-        side.setSpacing(8)
+        if compact:
+            side.setContentsMargins(12, 16, 12, 14)
+            side.setSpacing(5)
+        else:
+            side.setContentsMargins(16, 22, 16, 18)
+            side.setSpacing(8)
 
         brand = QLabel("Lớp học nhỏ")
         brand.setObjectName("brand")
@@ -74,28 +77,35 @@ class MainWindow(QMainWindow):
         brand_sub = QLabel("Quản lý trung tâm dạy học")
         brand_sub.setObjectName("brandSub")
         side.addWidget(brand_sub)
-        side.addSpacing(22)
+        side.addSpacing(14 if compact else 20)
 
         self.nav_buttons = []
+        nav_height = 40 if compact else 46
+        icon_px = 17 if compact else 19
+        text_px = 13.5 if compact else 14.5
         for index, (name, icon) in enumerate(self.NAV_ITEMS):
             button = QPushButton()
             button.setObjectName("navButton")
             button.setCheckable(True)
-            button.setMinimumHeight(48)
+            button.setMinimumHeight(nav_height)
 
             btn_layout = QHBoxLayout(button)
-            btn_layout.setContentsMargins(14, 0, 14, 0)
-            btn_layout.setSpacing(12)
+            btn_layout.setContentsMargins(10 if compact else 14, 0, 10 if compact else 14, 0)
+            btn_layout.setSpacing(10 if compact else 12)
 
             lbl_icon = QLabel(icon)
-            lbl_icon.setFixedWidth(26)
+            lbl_icon.setFixedWidth(22 if compact else 26)
             lbl_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl_icon.setStyleSheet("background: transparent; font-size: 19px; font-weight: 400; color: inherit;")
+            lbl_icon.setStyleSheet(
+                f"background: transparent; font-size: {icon_px}px; font-weight: 400; color: inherit;"
+            )
             lbl_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
             lbl_text = QLabel(name)
             lbl_text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            lbl_text.setStyleSheet("background: transparent; font-size: 15px; font-weight: 400; color: inherit;")
+            lbl_text.setStyleSheet(
+                f"background: transparent; font-size: {text_px}px; font-weight: 400; color: inherit;"
+            )
             lbl_text.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
             btn_layout.addWidget(lbl_icon)
@@ -120,6 +130,28 @@ class MainWindow(QMainWindow):
         layout.addWidget(sidebar)
         layout.addWidget(self.stack, 1)
         self.show_page(0)
+        self._fit_to_screen()
+
+    def _fit_to_screen(self):
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            self.setMinimumSize(840, 500)
+            self.resize(1160, 680)
+            return
+        avail = screen.availableGeometry()
+        frame_w = 16
+        frame_h = 44
+        min_w = min(840, max(640, avail.width() - frame_w - 16))
+        min_h = min(500, max(420, avail.height() - frame_h - 16))
+        self.setMinimumSize(min_w, min_h)
+
+        target_w = min(1240, max(min_w, avail.width() - frame_w - 24))
+        target_h = min(760, max(min_h, avail.height() - frame_h - 16))
+        self.resize(target_w, target_h)
+
+        x = avail.x() + max(0, (avail.width() - target_w - frame_w) // 2)
+        y = avail.y() + max(0, (avail.height() - target_h - frame_h) // 2)
+        self.move(x, y)
 
     def show_page(self, index):
         self.stack.setCurrentIndex(index)

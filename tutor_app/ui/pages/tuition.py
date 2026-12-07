@@ -1,22 +1,24 @@
 from datetime import date
 
 from PySide6.QtCore import QDate, Qt
-from PySide6.QtWidgets import QDateEdit, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QDateEdit, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 from ...dialogs import PaymentDialog, PaymentHistoryDialog
 from ..common import Page, guarded, make_metric_row, make_table, money, put, put_badge
+from ..styles import is_compact_screen
 
 
 class TuitionPage(Page):
     def __init__(self, storage):
         super().__init__("Học phí", "Quản lý công nợ học phí và ghi nhận thanh toán theo tháng.")
         self.storage = storage
+        compact = is_compact_screen()
 
         toolbar_card = QFrame()
         toolbar_card.setObjectName("toolbarCard")
         toolbar = QHBoxLayout(toolbar_card)
-        toolbar.setContentsMargins(16, 12, 16, 12)
-        toolbar.setSpacing(12)
+        toolbar.setContentsMargins(12, 9, 12, 9) if compact else toolbar.setContentsMargins(16, 12, 16, 12)
+        toolbar.setSpacing(10 if compact else 12)
 
         lbl_month = QLabel("Kỳ học phí tháng:")
         lbl_month.setStyleSheet("font-weight: 700; color: #334155;")
@@ -24,7 +26,7 @@ class TuitionPage(Page):
         self.month.setCalendarPopup(True)
         self.month.setDisplayFormat("MM/yyyy")
         self.month.setDate(QDate.currentDate())
-        self.month.setMinimumWidth(140)
+        self.month.setMinimumWidth(120)
         self.month.dateChanged.connect(self.refresh)
 
         self.history_button = QPushButton("Lịch sử thu")
@@ -57,6 +59,8 @@ class TuitionPage(Page):
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Học sinh", "Lớp học", "Mức học phí", "Đã đóng", "Còn thiếu", "Trạng thái"])
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(5, 130)
         self.table.doubleClicked.connect(self.show_history)
         self.table.activated.connect(self.show_history)
         table_layout.addWidget(self.table)

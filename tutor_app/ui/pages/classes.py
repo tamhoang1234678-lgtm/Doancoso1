@@ -1,20 +1,22 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QHeaderView, QMessageBox, QPushButton, QVBoxLayout
 
 from ...dialogs import ClassDialog, RosterDialog
 from ..common import Page, guarded, make_table, money, put, put_badge
+from ..styles import is_compact_screen
 
 
 class ClassesPage(Page):
     def __init__(self, storage):
         super().__init__("Lớp học", "Tạo lớp mới, sắp xếp lịch học và xếp học sinh vào lớp.")
         self.storage = storage
+        compact = is_compact_screen()
 
         toolbar_card = QFrame()
         toolbar_card.setObjectName("toolbarCard")
         toolbar = QHBoxLayout(toolbar_card)
-        toolbar.setContentsMargins(16, 12, 16, 12)
-        toolbar.setSpacing(12)
+        toolbar.setContentsMargins(12, 9, 12, 9) if compact else toolbar.setContentsMargins(16, 12, 16, 12)
+        toolbar.setSpacing(10 if compact else 12)
 
         self.roster_button = QPushButton("Xếp học sinh vào lớp")
         self.roster_button.clicked.connect(self.manage_roster)
@@ -38,6 +40,13 @@ class ClassesPage(Page):
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Tên lớp", "Môn / khối", "Lịch học", "Địa điểm", "Sĩ số", "Học phí / tháng", "Trạng thái"])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(4, 112)
+        self.table.setColumnWidth(5, 125)
+        self.table.setColumnWidth(6, 102)
         self.table.doubleClicked.connect(self.edit_class)
         self.table.activated.connect(self.edit_class)
         self.table.itemSelectionChanged.connect(self.update_actions)

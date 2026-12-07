@@ -2,7 +2,7 @@ import logging
 import sqlite3
 
 from PySide6.QtCore import QDate, QEvent, QRegularExpression, QTime, Qt
-from PySide6.QtGui import QColor, QRegularExpressionValidator, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QColor, QGuiApplication, QRegularExpressionValidator, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -32,6 +32,22 @@ from PySide6.QtWidgets import (
 )
 
 from .schedule import DAY_CODES, format_schedule, overlaps, parse_schedule
+from .ui.styles import is_compact_screen
+
+
+def fit_dialog_to_screen(dialog: QDialog, preferred_width: int, preferred_height: int | None = None):
+    screen = dialog.screen() or QGuiApplication.primaryScreen()
+    if screen is None:
+        return
+    avail = screen.availableGeometry()
+    max_w = max(360, int(avail.width() * 0.90))
+    max_h = max(320, int(avail.height() * 0.86))
+    dialog.setMaximumSize(max_w, max_h)
+
+    hint = dialog.sizeHint()
+    w = min(max(preferred_width, hint.width()), max_w)
+    h = min(max(preferred_height or 0, hint.height()), max_h)
+    dialog.resize(w, h)
 
 
 def money(value) -> str:
@@ -56,26 +72,30 @@ def style_dialog_buttons(buttons):
 
 
 def configure_form(form: QFormLayout):
+    compact = is_compact_screen()
     form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
     form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
     form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    form.setHorizontalSpacing(18)
-    form.setVerticalSpacing(14)
+    form.setHorizontalSpacing(14 if compact else 18)
+    form.setVerticalSpacing(9 if compact else 13)
 
 
 def add_aligned_row(form: QFormLayout, text: str, widget):
+    compact = is_compact_screen()
+    field_h = 32 if compact else 38
+    label_h = 30 if compact else 34
     label = QLabel(text)
-    label.setMinimumWidth(135)
-    label.setStyleSheet("font-weight: 600; color: #334155; font-size: 14px;")
+    label.setMinimumWidth(122 if compact else 135)
+    label.setStyleSheet(f"font-weight: 600; color: #334155; font-size: {'13px' if compact else '14px'};")
     if isinstance(widget, (QLineEdit, QSpinBox, QComboBox, QDateEdit)):
-        widget.setMinimumHeight(38)
+        widget.setMinimumHeight(field_h)
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        label.setFixedHeight(38)
+        label.setFixedHeight(field_h)
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     elif isinstance(widget, QLabel):
-        widget.setMinimumHeight(34)
+        widget.setMinimumHeight(label_h)
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        label.setFixedHeight(34)
+        label.setFixedHeight(label_h)
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     else:
         widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -206,15 +226,22 @@ class StudentDialog(QDialog):
         super().__init__(parent)
         self.storage = storage
         self.student = student
+        compact = is_compact_screen(self.screen())
         self.setWindowTitle("Cập nhật hồ sơ học sinh" if student else "Thêm học sinh mới")
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(460 if compact else 540)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(18)
+        if compact:
+            layout.setContentsMargins(20, 16, 20, 16)
+            layout.setSpacing(12)
+        else:
+            layout.setContentsMargins(28, 22, 28, 22)
+            layout.setSpacing(16)
 
         header = QLabel("Cập nhật hồ sơ học sinh" if student else "Thêm học sinh mới")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet("font-size: 19px; font-weight: 800; color: #0f172a; padding-bottom: 4px;")
+        header.setStyleSheet(
+            f"font-size: {'17px' if compact else '19px'}; font-weight: 800; color: #0f172a; padding-bottom: 2px;"
+        )
         layout.addWidget(header)
 
         form = QFormLayout()
@@ -238,7 +265,7 @@ class StudentDialog(QDialog):
         )
 
         self.notes = QTextEdit(student["notes"] if student else "")
-        self.notes.setFixedHeight(84)
+        self.notes.setFixedHeight(68 if compact else 84)
 
         add_aligned_row(form, "Họ và tên *", self.name)
         add_aligned_row(form, "Số điện thoại", self.phone)
@@ -252,6 +279,7 @@ class StudentDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog_to_screen(self, 520 if compact else 560)
 
     def selected_class_ids(self) -> list[int]:
         return [c["id"] for c in self.class_picker.selected_classes()]
@@ -296,15 +324,22 @@ class ClassDialog(QDialog):
         super().__init__(parent)
         self.storage = storage
         self.class_record = class_record
+        compact = is_compact_screen(self.screen())
         self.setWindowTitle("Cập nhật lớp học" if class_record else "Tạo lớp học mới")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(520 if compact else 600)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(18)
+        if compact:
+            layout.setContentsMargins(20, 14, 20, 14)
+            layout.setSpacing(10)
+        else:
+            layout.setContentsMargins(28, 22, 28, 22)
+            layout.setSpacing(16)
 
         header = QLabel("Cập nhật thông tin lớp" if class_record else "Tạo lớp học mới")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet("font-size: 19px; font-weight: 800; color: #0f172a; padding-bottom: 4px;")
+        header.setStyleSheet(
+            f"font-size: {'17px' if compact else '19px'}; font-weight: 800; color: #0f172a; padding-bottom: 2px;"
+        )
         layout.addWidget(header)
 
         form = QFormLayout()
@@ -343,16 +378,16 @@ class ClassDialog(QDialog):
 
         self.start_time = QTimeEdit(QTime(18, 0))
         self.start_time.setDisplayFormat("HH:mm")
-        self.start_time.setMinimumHeight(36)
-        self.start_time.setFixedWidth(92)
+        self.start_time.setMinimumHeight(32 if compact else 36)
+        self.start_time.setMinimumWidth(112)
 
         dash_lbl = QLabel("đến")
         dash_lbl.setStyleSheet("color: #64748b; font-weight: 600;")
 
         self.end_time = QTimeEdit(QTime(19, 30))
         self.end_time.setDisplayFormat("HH:mm")
-        self.end_time.setMinimumHeight(36)
-        self.end_time.setFixedWidth(92)
+        self.end_time.setMinimumHeight(32 if compact else 36)
+        self.end_time.setMinimumWidth(112)
 
         time_row.addWidget(self.start_time)
         time_row.addWidget(dash_lbl)
@@ -399,6 +434,7 @@ class ClassDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog_to_screen(self, 560 if compact else 620)
 
     def values(self):
         picked_days = [code for code in DAY_CODES if self.day_checks[code].isChecked()]
@@ -448,16 +484,23 @@ class RosterDialog(QDialog):
         super().__init__(parent)
         self.storage = storage
         self.class_id = class_id
+        compact = is_compact_screen(self.screen())
         self.setWindowTitle(f"Danh sách lớp · {class_name}")
-        self.setMinimumSize(540, 480)
+        self.setMinimumSize(460, 360)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(16)
+        if compact:
+            layout.setContentsMargins(20, 16, 20, 16)
+            layout.setSpacing(12)
+        else:
+            layout.setContentsMargins(28, 22, 28, 22)
+            layout.setSpacing(16)
 
         header = QLabel(f"Học sinh đang học lớp {class_name}")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet("font-size: 19px; font-weight: 800; color: #0f172a; padding-bottom: 4px;")
+        header.setStyleSheet(
+            f"font-size: {'17px' if compact else '19px'}; font-weight: 800; color: #0f172a; padding-bottom: 2px;"
+        )
         layout.addWidget(header)
 
         self.enrolled = QListWidget()
@@ -466,7 +509,7 @@ class RosterDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(10)
         self.available = QComboBox()
-        self.available.setMinimumHeight(38)
+        self.available.setMinimumHeight(32 if compact else 38)
         self.add_button = QPushButton("＋ Thêm vào lớp")
         self.add_button.setObjectName("primaryButton")
         self.remove_button = QPushButton("Xóa khỏi lớp")
@@ -484,6 +527,7 @@ class RosterDialog(QDialog):
         self.add_button.clicked.connect(self.add_student)
         self.remove_button.clicked.connect(self.remove_student)
         self.refresh()
+        fit_dialog_to_screen(self, 520, 420 if compact else 480)
 
     def refresh(self):
         self.enrolled.clear()
@@ -536,16 +580,23 @@ class PaymentDialog(QDialog):
     def __init__(self, remaining: int, parent=None):
         super().__init__(parent)
         self.remaining = max(int(remaining), 0)
+        compact = is_compact_screen(self.screen())
         self.setWindowTitle("Ghi nhận thanh toán học phí")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(420 if compact else 480)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(18)
+        if compact:
+            layout.setContentsMargins(20, 16, 20, 16)
+            layout.setSpacing(12)
+        else:
+            layout.setContentsMargins(28, 22, 28, 22)
+            layout.setSpacing(16)
 
         header = QLabel("Ghi nhận thanh toán")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet("font-size: 19px; font-weight: 800; color: #0f172a; padding-bottom: 4px;")
+        header.setStyleSheet(
+            f"font-size: {'17px' if compact else '19px'}; font-weight: 800; color: #0f172a; padding-bottom: 2px;"
+        )
         layout.addWidget(header)
 
         form = QFormLayout()
@@ -594,6 +645,7 @@ class PaymentDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog_to_screen(self, 450 if compact else 480)
 
     def formatted_note(self) -> str:
         method = self.method.currentText().strip()
@@ -614,11 +666,12 @@ class PaymentHistoryDialog(QDialog):
         self.changed = False
 
         self.setWindowTitle("Lịch sử thu học phí")
-        self.setMinimumSize(640, 380)
+        compact = is_compact_screen(self.screen())
+        self.setMinimumSize(540, 320)
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(12)
-        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(10 if compact else 12)
+        layout.setContentsMargins(16, 14, 16, 14) if compact else layout.setContentsMargins(18, 18, 18, 18)
 
         title = QLabel(f"Học sinh: <b>{charge['student_name']}</b>  ·  Lớp: <b>{charge['class_name']}</b>")
         title.setStyleSheet("font-size: 14px; color: #0f172a;")
@@ -655,6 +708,7 @@ class PaymentHistoryDialog(QDialog):
         layout.addLayout(footer)
 
         self.reload()
+        fit_dialog_to_screen(self, 620, 360 if compact else 400)
 
     def reload(self):
         rows = self.storage.payments_for_charge(self.charge["id"])
