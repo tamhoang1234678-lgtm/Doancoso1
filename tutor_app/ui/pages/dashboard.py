@@ -1,15 +1,17 @@
 from datetime import date
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QVBoxLayout
 
 from ..common import Page, make_metric_row, make_table, money, put, put_badge
+from ..styles import is_compact_screen
 
 
 class DashboardPage(Page):
     def __init__(self, storage):
         super().__init__("Tổng quan", "Theo dõi nhanh sĩ số, lớp học và tình hình thu học phí.")
         self.storage = storage
+        compact = is_compact_screen()
         cards_layout, self.cards = make_metric_row([
             ("Học sinh đang học", "#0f766e"),
             ("Lớp đang mở", "#0369a1"),
@@ -21,11 +23,15 @@ class DashboardPage(Page):
         panel = QFrame()
         panel.setObjectName("contentCard")
         panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(20, 18, 20, 20)
-        panel_layout.setSpacing(14)
+        if compact:
+            panel_layout.setContentsMargins(14, 12, 14, 12)
+            panel_layout.setSpacing(10)
+        else:
+            panel_layout.setContentsMargins(20, 16, 20, 18)
+            panel_layout.setSpacing(14)
 
         header_row = QHBoxLayout()
-        header_row.setSpacing(12)
+        header_row.setSpacing(10)
 
         section = QLabel("Lịch học hôm nay")
         section.setObjectName("sectionTitle")
@@ -34,12 +40,13 @@ class DashboardPage(Page):
 
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Tìm theo lớp, môn, lịch hoặc địa điểm…")
-        self.search_input.setFixedWidth(280)
+        self.search_input.setMinimumWidth(180)
+        self.search_input.setMaximumWidth(280)
         self.search_input.textChanged.connect(self.refresh)
         header_row.addWidget(self.search_input)
 
         self.sort_select = QComboBox()
-        self.sort_select.setMinimumWidth(190)
+        self.sort_select.setMinimumWidth(165)
         self.sort_select.addItem("Sắp xếp: Mặc định", "default")
         self.sort_select.addItem("Theo lớp học (A → Z)", "name")
         self.sort_select.addItem("Theo môn học (A → Z)", "subject")
@@ -51,6 +58,8 @@ class DashboardPage(Page):
         panel_layout.addLayout(header_row)
 
         self.today_table = make_table(["Lớp học", "Môn học", "Lịch học", "Địa điểm", "Sĩ số"])
+        self.today_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.today_table.setColumnWidth(4, 118)
         panel_layout.addWidget(self.today_table, 1)
         self.root.addWidget(panel, 1)
         self.refresh()

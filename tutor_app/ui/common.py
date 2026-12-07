@@ -11,11 +11,14 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+from .styles import is_compact_screen
 
 
 def money(value) -> str:
@@ -41,6 +44,7 @@ def guarded(method):
 
 
 def make_table(headers):
+    compact = is_compact_screen()
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -48,7 +52,7 @@ def make_table(headers):
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     table.verticalHeader().setVisible(False)
-    table.verticalHeader().setDefaultSectionSize(52)
+    table.verticalHeader().setDefaultSectionSize(42 if compact else 50)
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     table.horizontalHeader().setHighlightSections(False)
     table.setShowGrid(False)
@@ -66,6 +70,7 @@ def put(table, row, col, value, data=None):
 
 
 def put_badge(table, row, col, text, kind="green"):
+    compact = is_compact_screen()
     colors = {
         "green": ("#dcfce7", "#15803d"),
         "red": ("#fee2e2", "#b91c1c"),
@@ -77,27 +82,34 @@ def put_badge(table, row, col, text, kind="green"):
     container = QWidget()
     container.setStyleSheet("background: transparent;")
     layout = QHBoxLayout(container)
-    layout.setContentsMargins(8, 6, 8, 6)
+    layout.setContentsMargins(4, 3, 4, 3) if compact else layout.setContentsMargins(6, 5, 6, 5)
     layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
     badge = QLabel(text)
+    pad = "3px 9px" if compact else "4px 12px"
+    font_px = "11.5px" if compact else "12px"
     badge.setStyleSheet(
-        f"background: {bg}; color: {fg}; border-radius: 11px; "
-        "padding: 4px 12px; font-weight: 700; font-size: 12px;"
+        f"background: {bg}; color: {fg}; border-radius: 10px; "
+        f"padding: {pad}; font-weight: 700; font-size: {font_px};"
     )
     layout.addWidget(badge)
     table.setCellWidget(row, col, container)
 
 
 def make_metric_row(items):
+    compact = is_compact_screen()
     layout = QHBoxLayout()
-    layout.setSpacing(16)
+    layout.setSpacing(12 if compact else 16)
     labels = []
     for title, accent in items:
         card = QFrame()
         card.setObjectName("metricCard")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 16, 20, 16)
-        card_layout.setSpacing(6)
+        if compact:
+            card_layout.setContentsMargins(14, 10, 14, 10)
+            card_layout.setSpacing(3)
+        else:
+            card_layout.setContentsMargins(20, 14, 20, 14)
+            card_layout.setSpacing(5)
         card_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         small = QLabel(title)
@@ -107,7 +119,8 @@ def make_metric_row(items):
         value = QLabel("0")
         value.setObjectName("metricValue")
         value.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        value.setStyleSheet(f"color: {accent}; font-size: 24px; font-weight: 800;")
+        val_size = "19px" if compact else "24px"
+        value.setStyleSheet(f"color: {accent}; font-size: {val_size}; font-weight: 800;")
 
         card_layout.addWidget(small)
         card_layout.addWidget(value)
@@ -126,8 +139,10 @@ class AttendancePieWidget(QWidget):
 
     def __init__(self):
         super().__init__()
+        compact = is_compact_screen()
         self.counts = {"present": 0, "late": 0, "excused": 0, "absent": 0}
-        self.setMinimumHeight(140)
+        self.setFixedHeight(92 if compact else 124)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet("background: transparent;")
 
     def set_counts(self, counts: dict):
@@ -139,8 +154,8 @@ class AttendancePieWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         total = sum(self.counts.values())
-        pie_size = 106
-        pie_rect = QRectF(4, (self.height() - pie_size) / 2, pie_size, pie_size)
+        pie_size = max(56, min(78, self.height() - 12, int(self.width() * 0.35)))
+        pie_rect = QRectF(2, (self.height() - pie_size) / 2, pie_size, pie_size)
 
         painter.setPen(Qt.PenStyle.NoPen)
         if total == 0:
@@ -157,10 +172,13 @@ class AttendancePieWidget(QWidget):
                 painter.drawPie(pie_rect, start_angle, -span_angle)
                 start_angle -= span_angle
 
-        legend_x = int(pie_rect.right()) + 16
-        y = int((self.height() - len(self.ITEMS) * 25) / 2) + 15
+        legend_x = int(pie_rect.right()) + 10
+        row_step = max(19, min(24, (self.height() - 6) // len(self.ITEMS)))
+        total_legend_h = row_step * len(self.ITEMS)
+        y = int((self.height() - total_legend_h) / 2) + int(row_step * 0.72)
+
         font = painter.font()
-        font.setPointSize(11)
+        font.setPixelSize(11 if self.width() < 235 else 12)
         painter.setFont(font)
 
         for key, label, hex_color in self.ITEMS:
@@ -168,22 +186,27 @@ class AttendancePieWidget(QWidget):
             pct = round((val / total) * 100) if total > 0 else 0
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(hex_color))
-            painter.drawEllipse(legend_x, y - 9, 9, 9)
+            painter.drawEllipse(legend_x, y - 7, 7, 7)
 
             painter.setPen(QColor("#334155"))
-            painter.drawText(legend_x + 15, y, f"{label}: {val} ({pct}%)")
-            y += 25
+            painter.drawText(legend_x + 12, y, f"{label}: {val} ({pct}%)")
+            y += row_step
 
 
 class Page(QWidget):
     def __init__(self, title, subtitle=""):
         super().__init__()
+        compact = is_compact_screen()
         self.root = QVBoxLayout(self)
-        self.root.setContentsMargins(24, 22, 24, 22)
-        self.root.setSpacing(18)
+        if compact:
+            self.root.setContentsMargins(16, 12, 16, 12)
+            self.root.setSpacing(11)
+        else:
+            self.root.setContentsMargins(24, 20, 24, 20)
+            self.root.setSpacing(16)
 
         header = QVBoxLayout()
-        header.setSpacing(4)
+        header.setSpacing(2 if compact else 4)
         self.title = QLabel(title)
         self.title.setObjectName("pageTitle")
         header.addWidget(self.title)

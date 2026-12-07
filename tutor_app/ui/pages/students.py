@@ -3,34 +3,39 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
+    QWidget,
 )
 
 from ...dialogs import StudentDialog
 from ..common import AttendancePieWidget, Page, guarded, make_table, put, put_badge
+from ..styles import is_compact_screen
 
 
 class StudentsPage(Page):
     def __init__(self, storage):
         super().__init__("Học sinh", "Quản lý hồ sơ học viên và thông tin liên hệ phụ huynh.")
         self.storage = storage
+        compact = is_compact_screen()
 
         toolbar_card = QFrame()
         toolbar_card.setObjectName("toolbarCard")
         toolbar = QHBoxLayout(toolbar_card)
-        toolbar.setContentsMargins(16, 12, 16, 12)
-        toolbar.setSpacing(12)
+        toolbar.setContentsMargins(12, 9, 12, 9) if compact else toolbar.setContentsMargins(16, 12, 16, 12)
+        toolbar.setSpacing(10 if compact else 12)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Tìm theo tên học sinh, số điện thoại hoặc phụ huynh…")
         self.search.textChanged.connect(self.refresh)
 
         self.active_filter = QComboBox()
-        self.active_filter.setMinimumWidth(160)
+        self.active_filter.setMinimumWidth(140)
         self.active_filter.addItem("Tất cả trạng thái", None)
         self.active_filter.addItem("Đang học", True)
         self.active_filter.addItem("Đã nghỉ", False)
@@ -50,13 +55,18 @@ class StudentsPage(Page):
         self.root.addWidget(toolbar_card)
 
         body = QHBoxLayout()
-        body.setSpacing(18)
+        body.setSpacing(12 if compact else 16)
 
         table_card = QFrame()
         table_card.setObjectName("contentCard")
         table_layout = QVBoxLayout(table_card)
         table_layout.setContentsMargins(0, 0, 0, 0)
         self.table = make_table(["Họ và tên", "Điện thoại", "Phụ huynh", "Lớp đang học", "Trạng thái"])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(1, 112)
+        self.table.setColumnWidth(4, 102)
         self.table.doubleClicked.connect(self.edit_student)
         self.table.activated.connect(self.edit_student)
         self.table.itemSelectionChanged.connect(self.update_drawer)
@@ -65,10 +75,14 @@ class StudentsPage(Page):
 
         self.drawer = QFrame()
         self.drawer.setObjectName("detailCard")
-        self.drawer.setFixedWidth(290)
+        self.drawer.setFixedWidth(258 if compact else 285)
         drawer_layout = QVBoxLayout(self.drawer)
-        drawer_layout.setContentsMargins(20, 18, 20, 18)
-        drawer_layout.setSpacing(10)
+        if compact:
+            drawer_layout.setContentsMargins(14, 10, 14, 10)
+            drawer_layout.setSpacing(6)
+        else:
+            drawer_layout.setContentsMargins(18, 16, 18, 16)
+            drawer_layout.setSpacing(10)
 
         drawer_header = QLabel("Thông tin học viên")
         drawer_header.setObjectName("sectionTitle")
@@ -80,45 +94,65 @@ class StudentsPage(Page):
         line.setStyleSheet("background: #e2e8f0; max-height: 1px;")
         drawer_layout.addWidget(line)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        detail_layout = QVBoxLayout(scroll_content)
+        detail_layout.setContentsMargins(0, 0, 2, 0)
+        detail_layout.setSpacing(4 if compact else 8)
+
+        name_px = "15px" if compact else "17px"
+        info_px = "12.5px" if compact else "13.5px"
+        self._info_px = info_px
+
         self.d_name = QLabel("Chưa chọn học sinh")
-        self.d_name.setStyleSheet("font-size: 17px; font-weight: 700; color: #0f172a; padding-top: 2px;")
+        self.d_name.setStyleSheet(f"font-size: {name_px}; font-weight: 700; color: #0f172a; padding-top: 2px;")
         self.d_name.setWordWrap(True)
-        drawer_layout.addWidget(self.d_name)
+        detail_layout.addWidget(self.d_name)
 
         self.d_phone = QLabel("Chọn một học sinh ở bảng bên trái để xem thông tin chi tiết.")
         self.d_phone.setObjectName("subtitle")
         self.d_phone.setWordWrap(True)
 
         self.d_guardian = QLabel("")
-        self.d_guardian.setStyleSheet("font-size: 13.5px; color: #334155;")
+        self.d_guardian.setStyleSheet(f"font-size: {info_px}; color: #334155;")
         self.d_guardian.setWordWrap(True)
 
         self.d_subject = QLabel("")
-        self.d_subject.setStyleSheet("font-size: 13.5px; color: #334155;")
+        self.d_subject.setStyleSheet(f"font-size: {info_px}; color: #334155;")
         self.d_subject.setWordWrap(True)
 
         self.d_note = QLabel("")
-        self.d_note.setStyleSheet("font-size: 13.5px; color: #475569;")
+        self.d_note.setStyleSheet(f"font-size: {info_px}; color: #475569;")
         self.d_note.setWordWrap(True)
 
-        drawer_layout.addWidget(self.d_phone)
-        drawer_layout.addWidget(self.d_guardian)
-        drawer_layout.addWidget(self.d_subject)
-        drawer_layout.addWidget(self.d_note)
+        detail_layout.addWidget(self.d_phone)
+        detail_layout.addWidget(self.d_guardian)
+        detail_layout.addWidget(self.d_subject)
+        detail_layout.addWidget(self.d_note)
 
         line2 = QFrame()
         line2.setFrameShape(QFrame.Shape.HLine)
         line2.setStyleSheet("background: #e2e8f0; max-height: 1px;")
-        drawer_layout.addWidget(line2)
+        detail_layout.addWidget(line2)
 
         chart_title = QLabel("Báo cáo điểm danh")
-        chart_title.setStyleSheet("font-size: 14px; font-weight: 700; color: #0f172a; padding-top: 2px;")
-        drawer_layout.addWidget(chart_title)
+        chart_title.setStyleSheet(
+            f"font-size: {'13px' if compact else '14px'}; font-weight: 700; color: #0f172a; padding-top: 2px;"
+        )
+        detail_layout.addWidget(chart_title)
 
         self.pie_chart = AttendancePieWidget()
-        drawer_layout.addWidget(self.pie_chart)
+        detail_layout.addWidget(self.pie_chart)
+        detail_layout.addStretch(1)
 
-        drawer_layout.addStretch(1)
+        scroll.setWidget(scroll_content)
+        drawer_layout.addWidget(scroll, 1)
 
         self.edit_button = QPushButton("Chỉnh sửa hồ sơ")
         self.edit_button.clicked.connect(self.edit_student)
@@ -127,7 +161,7 @@ class StudentsPage(Page):
         drawer_layout.addWidget(self.edit_button)
         drawer_layout.addWidget(self.toggle_button)
 
-        body.addWidget(self.drawer, 3)
+        body.addWidget(self.drawer, 0)
         self.root.addLayout(body, 1)
         self.refresh()
 
@@ -147,8 +181,11 @@ class StudentsPage(Page):
         student = self.storage.get_student(student_id) if student_id is not None else None
         if not student:
             self.d_name.setText("Chưa chọn học sinh")
-            self.d_phone.setStyleSheet("font-size: 13.5px; color: #64748b;")
+            self.d_phone.setStyleSheet(f"font-size: {self._info_px}; color: #64748b;")
             self.d_phone.setText("Chọn một học sinh ở bảng bên trái để xem thông tin chi tiết.")
+            self.d_guardian.setVisible(False)
+            self.d_subject.setVisible(False)
+            self.d_note.setVisible(False)
             self.d_guardian.setText("")
             self.d_subject.setText("")
             self.d_note.setText("")
@@ -158,8 +195,11 @@ class StudentsPage(Page):
             self.toggle_button.setEnabled(False)
             return
         self.d_name.setText(student["name"])
-        self.d_phone.setStyleSheet("font-size: 13.5px; color: #334155;")
+        self.d_phone.setStyleSheet(f"font-size: {self._info_px}; color: #334155;")
         self.d_phone.setText(f"• Điện thoại: {student['phone'] or 'Chưa cập nhật'}")
+        self.d_guardian.setVisible(True)
+        self.d_subject.setVisible(True)
+        self.d_note.setVisible(True)
         self.d_guardian.setText(f"• Phụ huynh: {student['guardian'] or 'Chưa cập nhật'}")
         self.d_subject.setText(f"• Lớp học: {student['enrolled_classes'] or 'Chưa xếp lớp'}")
         self.d_note.setText(f"• Ghi chú: {student['notes'] or 'Không có'}")

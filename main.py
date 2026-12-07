@@ -3,11 +3,13 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from tutor_app.storage import Storage
-from tutor_app.window import APP_STYLE, MainWindow
+from tutor_app.ui.styles import build_app_style, is_compact_screen
+from tutor_app.window import MainWindow
 
 
 def _setup_logging(smoke_test: bool) -> Path:
@@ -54,13 +56,16 @@ def main() -> int:
             smoke_dir = tempfile.TemporaryDirectory(prefix="lophocnho_smoke_")
             os.environ["LOPHOCNHO_DB_PATH"] = str(Path(smoke_dir.name) / "smoke.sqlite3")
 
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
         app = QApplication(sys.argv[:1])
         icon = _app_icon()
         if not icon.isNull():
             app.setWindowIcon(icon)
         app.setApplicationName("Lớp học nhỏ")
         app.setOrganizationName("LopHocNho")
-        app.setStyleSheet(APP_STYLE)
+        app.setStyleSheet(build_app_style(is_compact_screen(app.primaryScreen())))
         _setup_logging(smoke_test)
 
         window = MainWindow(Storage())
