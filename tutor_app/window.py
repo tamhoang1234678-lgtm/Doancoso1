@@ -45,7 +45,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(980, 640)
         root = QWidget()
         self.setCentralWidget(root)
-
+        self.menuBar().setNativeMenuBar(False)
         data_menu = self.menuBar().addMenu("Dữ liệu")
         backup_action = data_menu.addAction("Sao lưu dữ liệu…")
         backup_action.triggered.connect(self.backup_database)
